@@ -1,0 +1,42 @@
+name: NEWS NETWORK Automation
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: news-network
+  cancel-in-progress: false
+
+jobs:
+  publish-news:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Get project files
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install feedparser
+
+      - name: Run news publisher
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: python main.py
+
+      - name: Save news history
+        run: |
+          git config user.name "NEWS NETWORK Bot"
+          git config user.email "news-network-bot@users.noreply.github.com"
+          git add news_seen.db bulletin_state.json
+          git diff --cached --quiet || git commit -m "Update news history"
+          git push
