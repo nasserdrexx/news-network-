@@ -33,7 +33,7 @@ class NewsNetworkTests(unittest.TestCase):
             self.assertTrue(svg_file.read().startswith("<svg"))
         self.assertEqual(main.validate_image(logo_data), (512, 512))
 
-    def test_complete_summary_and_importance(self):
+    def test_complete_summary_without_importance_section(self):
         summary = main.make_summary(
             "Uganda approves a new education plan",
             "Example News",
@@ -44,15 +44,16 @@ class NewsNetworkTests(unittest.TestCase):
 
         self.assertIn("Officials approved", summary)
         self.assertIn("schools and teachers", summary)
-        self.assertIn("Why", main.make_message(
+        message = main.make_message(
             "Education",
             "Uganda approves a new education plan",
             "Example News",
             summary,
             "https://example.com/article",
-            "MAJOR NEWS",
-            main.importance_for("Education", "test", summary)
-        ))
+            "MAJOR NEWS"
+        )
+        self.assertNotIn("Why this is important", message)
+        self.assertNotIn("This matters", message)
 
     def test_message_format_and_photo_caption_limit(self):
         message = main.make_message(
@@ -62,16 +63,12 @@ class NewsNetworkTests(unittest.TestCase):
             "Officials announced reforms after a cabinet meeting. "
             "The changes will be implemented through a new schedule.",
             "https://example.com/article",
-            "MAJOR NEWS",
-            main.importance_for(
-                "Politics",
-                "Government announces confirmed reforms",
-                "Confirmed reforms"
-            )
+            "MAJOR NEWS"
         )
 
         self.assertIn("<b>MAJOR NEWS</b>", message)
-        self.assertIn("Why this is important", message)
+        self.assertNotIn("Why this is important", message)
+        self.assertNotIn("This matters", message)
         self.assertIn(">Read more</a>", message)
         self.assertNotIn("READ FULL STORY", message)
         self.assertLessEqual(len(message), 1024)
@@ -125,7 +122,7 @@ class NewsNetworkTests(unittest.TestCase):
         with Image.open(io.BytesIO(branded)) as result:
             self.assertEqual(result.size, (640, 480))
 
-    def test_send_story_uses_logo_fallback(self):
+    def test_send_story_uses_text_when_photo_is_unavailable(self):
         calls = []
 
         def fake_request(method, data, files=None):
@@ -136,7 +133,7 @@ class NewsNetworkTests(unittest.TestCase):
             with patch.object(
                 main,
                 "prepare_story_image",
-                return_value=(b"logo", "png")
+                return_value=None
             ):
                 success = main.send_story(
                     "Health",
@@ -148,8 +145,76 @@ class NewsNetworkTests(unittest.TestCase):
                 )
 
         self.assertTrue(success)
-        self.assertEqual(calls[0][0], "sendPhoto")
-        self.assertIn("Read more", calls[0][1]["caption"])
+        self.assertEqual(calls[0][0], "sendMessage")
+        self.assertIn("Read more", calls[0][1]["text"])
+
+    def test_send_story_falls_back_to_text_when_photo_send_fails(self):
+        calls = []
+
+        def fake_request(method, data, files=None):
+            calls.append((method, data, files))
+
+            if method == "sendPhoto":
+                raise RuntimeError("photo rejected")
+
+            return {"ok": True}
+
+        with patch.object(main, "telegram_request", fake_request):
+            with patch.object(
+                main,
+                "prepare_story_image",
+                return_value=(b"image", "jpg")
+            ):
+                success = main.send_story(
+                    "Health",
+                    "Health report",
+                    "Example News",
+                    "Officials confirmed the update.",
+                    "https://example.com/article",
+                    "https://example.com/photo.jpg"
+                )
+
+        self.assertTrue(success)
+        self.assertEqual(
+            [call[0] for call in calls],
+            ["sendPhoto", "sendMessage"]
+        )
+
+    def test_html_image_priority(self):
+        page = (
+            '<meta name="twitter:image" content="/twitter.jpg">'
+            '<meta property="og:image" content="/story.jpg">'
+            '<img src="/fallback.jpg">'
+        )
+        images = main.extract_html_images(
+            page, "https://example.com/article"
+        )
+
+        self.assertEqual(images, [
+            "https://example.com/story.jpg",
+            "https://example.com/twitter.jpg",
+            "https://example.com/fallback.jpg"
+        ])
+
+    def test_article_page_image_precedes_feed_image(self):
+        entry = {
+            "link": "https://example.com/article",
+            "media_content": [{"url": "https://example.com/feed.jpg"}]
+        }
+
+        with patch.object(
+            main,
+            "fetch_article_html",
+            return_value=(
+                '<meta property="og:image" '
+                'content="/original-story.jpg">'
+            )
+        ):
+            photo, _ = main.get_article_data(entry)
+
+        self.assertEqual(
+            photo, "https://example.com/original-story.jpg"
+        )
 
     def test_event_deduplication_and_preferences(self):
         main.remember_event(
@@ -195,7 +260,6 @@ class NewsNetworkTests(unittest.TestCase):
                 "link": entry.link,
                 "photo": None,
                 "story_type": "MAJOR NEWS",
-                "importance": "It matters."
             }
 
         sent = []
@@ -239,7 +303,6 @@ class NewsNetworkTests(unittest.TestCase):
             "link": "https://example.com/article",
             "category": "Health",
             "summary": "Officials confirmed the update.",
-            "importance": "This matters for public health.",
             "story_type": "NEWS UPDATE"
         }
 
@@ -252,6 +315,9 @@ class NewsNetworkTests(unittest.TestCase):
         self.assertEqual(calls[0][0], "sendPhoto")
         self.assertEqual(calls[1][0], "sendMessage")
         self.assertIn(">Read more</a>", calls[1][1]["text"])
+        self.assertNotIn(
+            "Why this is important", calls[1][1]["text"]
+        )
 
 
 if __name__ == "__main__":

@@ -306,6 +306,10 @@ class ImageHTMLParser(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.meta_images = []
+        self.og_images = []
+        self.twitter_images = []
+        self.item_images = []
+        self.link_images = []
         self.img_images = []
 
     def handle_starttag(self, tag, attrs):
@@ -320,16 +324,34 @@ class ImageHTMLParser(HTMLParser):
                 or attributes.get("name")
                 or ""
             ).lower()
+            itemprop = attributes.get("itemprop", "").lower()
+            content = attributes.get("content", "")
 
-            if metadata_name in (
-                "og:image",
-                "twitter:image",
-                "twitter:image:src"
-            ):
-                content = attributes.get("content", "")
-
-                if content:
+            if content:
+                if metadata_name in (
+                    "og:image",
+                    "og:image:url",
+                    "og:image:secure_url"
+                ):
+                    self.og_images.append(content)
                     self.meta_images.append(content)
+                elif metadata_name in (
+                    "twitter:image",
+                    "twitter:image:src"
+                ):
+                    self.twitter_images.append(content)
+                    self.meta_images.append(content)
+                elif itemprop in ("image", "contenturl"):
+                    self.item_images.append(content)
+
+        if tag.lower() == "link":
+            rel = attributes.get("rel", "").lower().split()
+
+            if "image_src" in rel:
+                image_url = attributes.get("href", "")
+
+                if image_url:
+                    self.link_images.append(image_url)
 
         if tag.lower() == "img":
             image_url = (
@@ -406,12 +428,20 @@ def extract_html_images(page, base_url):
         return []
 
     urls = []
+    image_lists = (
+        parser.og_images,
+        parser.twitter_images,
+        parser.item_images,
+        parser.link_images,
+        parser.img_images
+    )
 
-    for image_url in parser.meta_images + parser.img_images:
-        normalized = normalize_http_url(image_url, base_url)
+    for image_list in image_lists:
+        for image_url in image_list:
+            normalized = normalize_http_url(image_url, base_url)
 
-        if normalized and normalized not in urls:
-            urls.append(normalized)
+            if normalized and normalized not in urls:
+                urls.append(normalized)
 
     return urls
 
@@ -517,13 +547,10 @@ def get_image(entry):
     article_url = entry.get("link", "")
     candidates = feed_image_candidates(entry)
 
-    if candidates:
-        return candidates[0]
-
     article_url = normalize_http_url(article_url)
 
     if not article_url:
-        return None
+        return candidates[0] if candidates else None
 
     try:
         page = fetch_article_html(article_url)
@@ -545,7 +572,7 @@ def get_image(entry):
             safe_error(error)
         )
 
-    return None
+    return candidates[0] if candidates else None
 
 
 def image_format(image_data):
@@ -647,7 +674,7 @@ def brand_photo(image_data, logo_data):
             with Image.open(io.BytesIO(logo_data)) as logo:
                 logo = logo.convert("RGBA")
                 badge_size = max(
-                    72, min(180, int(min(width, height) * 0.18))
+                    36, min(120, int(min(width, height) * 0.12))
                 )
                 logo.thumbnail(
                     (badge_size, badge_size),
@@ -685,18 +712,18 @@ def load_logo():
 
 
 def prepare_story_image(photo, article_link):
-    if photo:
-        try:
-            image_data, _ = download_image(photo, article_link)
-            return brand_photo(image_data, load_logo())
-        except Exception as error:
-            print(
-                "Photograph could not be branded:",
-                safe_error(error),
-                "Using the official logo."
-            )
+    if not photo:
+        return None
 
-    return load_logo(), "png"
+    try:
+        image_data, _ = download_image(photo, article_link)
+        return brand_photo(image_data, load_logo())
+    except Exception as error:
+        print(
+            "Photograph could not be branded:",
+            safe_error(error)
+        )
+        return None
 
 
 def safe_error(error):
@@ -782,86 +809,6 @@ def make_summary(title, source, feed_summary, article_text=""):
         )
 
     return summary
-
-
-def importance_for(category, title, summary):
-    category = clean_text(category)
-    title_lower = clean_text(title).lower()
-    summary_lower = clean_text(summary).lower()
-
-    if category == "Business":
-        return (
-            "This matters because business and economic developments "
-            "can affect prices, jobs and household budgets."
-        )
-
-    if category == "Technology":
-        return (
-            "This matters because technology developments can affect "
-            "services, access, jobs and everyday use."
-        )
-
-    if category == "Health":
-        return (
-            "This matters because health developments can affect "
-            "access to care, public wellbeing and health decisions."
-        )
-
-    if category == "Education":
-        return (
-            "This matters because education developments can affect "
-            "students, parents, teachers and schools."
-        )
-
-    if category == "Environment":
-        return (
-            "This matters because environmental developments can affect "
-            "communities, public health and natural resources."
-        )
-
-    if category == "Security":
-        return (
-            "This matters because public safety and security developments "
-            "can affect communities and public services."
-        )
-
-    if category == "Politics":
-        return (
-            "This matters because government and public decisions can "
-            "affect services, institutions and everyday life."
-        )
-
-    if category == "Sports":
-        return (
-            "This matters to readers following competition, team "
-            "performance and the wider sports community."
-        )
-
-    if category == "Entertainment":
-        return (
-            "This matters to readers following the people and cultural "
-            "events shaping entertainment."
-        )
-
-    if category == "Science":
-        return (
-            "This matters because scientific developments can improve "
-            "understanding and inform future decisions."
-        )
-
-    if any(word in title_lower + " " + summary_lower for word in (
-        "war", "attack", "crisis", "emergency", "disaster",
-        "outbreak", "election", "court"
-    )):
-        return (
-            "This matters because it reports a significant development "
-            "that may affect public safety, institutions or public life."
-        )
-
-    return (
-        "This matters because it reports a significant development "
-        "for readers following " + category.lower() + " news."
-    )
 
 
 def classify_story(title, summary):
@@ -985,8 +932,7 @@ def make_message(
     source,
     summary,
     link,
-    story_type="NEWS UPDATE",
-    importance=""
+    story_type="NEWS UPDATE"
 ):
     date = datetime.now(timezone.utc).strftime(
         "%d %b %Y · %H:%M UTC"
@@ -995,11 +941,6 @@ def make_message(
     title = truncate_text(title, 180)
     source = truncate_text(source, 100)
     summary = truncate_text(summary, 500)
-    importance = truncate_text(
-        importance or importance_for(category, title, summary),
-        220
-    )
-
     message = (
         "<b>NEWS NETWORK</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
@@ -1007,8 +948,6 @@ def make_message(
         + escape_html(category) + "\n\n"
         "<b>" + escape_html(title) + "</b>\n\n"
         + escape_html(summary) + "\n\n"
-        "<b>Why this is important</b>\n"
-        + escape_html(importance) + "\n\n"
         "<b>Source:</b> " + escape_html(source) + "\n"
         "<b>Updated:</b> " + date + "\n\n"
         "For more details, tap below.\n"
@@ -1018,7 +957,6 @@ def make_message(
 
     if len(message) > MAX_TELEGRAM_PHOTO_CAPTION:
         summary = truncate_text(summary, 380)
-        importance = truncate_text(importance, 160)
         message = (
             "<b>NEWS NETWORK</b>\n"
             "━━━━━━━━━━━━━━━━━━\n"
@@ -1026,8 +964,6 @@ def make_message(
             + escape_html(category) + "\n\n"
             "<b>" + escape_html(title) + "</b>\n\n"
             + escape_html(summary) + "\n\n"
-            "<b>Why this is important</b>\n"
-            + escape_html(importance) + "\n\n"
             "<b>Source:</b> " + escape_html(source) + "\n"
             "<b>Updated:</b> " + date + "\n\n"
             "For more details, tap below.\n"
@@ -1045,8 +981,7 @@ def send_story(
     summary,
     link,
     photo,
-    story_type="NEWS UPDATE",
-    importance=""
+    story_type="NEWS UPDATE"
 ):
     message = make_message(
         category,
@@ -1054,66 +989,39 @@ def send_story(
         source,
         summary,
         link,
-        story_type,
-        importance
+        story_type
     )
 
     if photo and len(message) <= 1024:
         try:
-            image_data, detected_format = prepare_story_image(
+            prepared_image = prepare_story_image(
                 photo, link
             )
-            filename = "news-network-photo." + detected_format
 
-            telegram_request(
-                "sendPhoto",
-                {
-                    "chat_id": CHANNEL,
-                    "caption": message,
-                    "parse_mode": "HTML"
-                },
-                files={
-                    "photo": (filename, image_data)
-                }
-            )
+            if prepared_image:
+                image_data, detected_format = prepared_image
+                filename = "news-network-photo." + detected_format
 
-            print("Published with photo:", title)
-            return True
+                telegram_request(
+                    "sendPhoto",
+                    {
+                        "chat_id": CHANNEL,
+                        "caption": message,
+                        "parse_mode": "HTML"
+                    },
+                    files={
+                        "photo": (filename, image_data)
+                    }
+                )
+
+                print("Published with photo:", title)
+                return True
 
         except Exception as error:
             print(
                 "Photo could not be sent:",
                 safe_error(error),
-                "Trying the official logo."
-            )
-
-    if len(message) <= 1024:
-        try:
-            image_data, detected_format = prepare_story_image(
-                None, link
-            )
-            filename = "news-network-logo." + detected_format
-
-            telegram_request(
-                "sendPhoto",
-                {
-                    "chat_id": CHANNEL,
-                    "caption": message,
-                    "parse_mode": "HTML"
-                },
-                files={
-                    "photo": (filename, image_data)
-                }
-            )
-
-            print("Published with official logo:", title)
-            return True
-
-        except Exception as error:
-            print(
-                "Official logo could not be sent:",
-                safe_error(error),
-                "Trying text post."
+                "Trying a text post."
             )
 
     try:
@@ -1155,10 +1063,6 @@ def send_bulletin(stories):
             + escape_html(story["category"]) + "\n"
             "<b>" + escape_html(story["title"]) + "</b>\n"
             + escape_html(truncate_text(story["summary"], 240)) + "\n"
-            "<b>Why this is important</b>\n"
-            + escape_html(
-                truncate_text(story["importance"], 130)
-            ) + "\n"
             "<b>Source:</b> " + escape_html(story["source"]) + "\n"
             "For more details, tap below.\n"
             '<a href="' + escape_html(story["link"]) +
@@ -1213,26 +1117,27 @@ def send_bulletin(stories):
 def get_article_data(entry):
     article_url = normalize_http_url(entry.get("link", ""))
     candidates = feed_image_candidates(entry)
-    photo = candidates[0] if candidates else None
+    photo = None
     article_text = ""
 
     if not article_url:
-        return photo, article_text
+        return candidates[0] if candidates else None, article_text
 
     try:
         page = fetch_article_html(article_url)
         article_text = extract_article_text(page)
+        article_images = extract_html_images(page, article_url)
 
-        if not photo:
-            article_images = extract_html_images(page, article_url)
-
-            if article_images:
-                photo = article_images[0]
+        if article_images:
+            photo = article_images[0]
     except Exception as error:
         print(
             "Article content lookup failed:",
             safe_error(error)
         )
+
+    if not photo and candidates:
+        photo = candidates[0]
 
     return photo, article_text
 
@@ -1267,8 +1172,7 @@ def build_candidate(entry, category, feed_name):
         "article_text": article_text,
         "link": link,
         "photo": photo,
-        "story_type": classify_story(title, summary),
-        "importance": importance_for(category, title, summary)
+        "story_type": classify_story(title, summary)
     }
 
 
@@ -1322,9 +1226,6 @@ def merge_candidates(candidates):
     story["story_type"] = classify_story(
         primary["title"], summary
     )
-    story["importance"] = importance_for(
-        primary["category"], primary["title"], summary
-    )
     story["links"] = [
         candidate["link"] for candidate in candidates
     ]
@@ -1374,8 +1275,7 @@ def collect_news(db):
             story["summary"],
             story["link"],
             story["photo"],
-            story["story_type"],
-            story["importance"]
+            story["story_type"]
         )
 
         if success:

@@ -11,12 +11,13 @@ environment and security.
 - Stories are grouped by underlying event before publication so repeated
   coverage from several outlets becomes one stronger post.
 - Complete summaries are assembled from feed excerpts and article text.
-- Stories receive a MAJOR NEWS, BREAKING NEWS or NEWS UPDATE label.
-- Every post includes a “Why this is important” explanation and source
-  attribution.
-- A relevant publisher-provided photograph is validated and branded with
-  the official NEWS NETWORK logo. When no photograph is available, the
-  official logo is used as the accompanying image.
+- Stories receive a MAJOR NEWS, BREAKING NEWS or NEWS UPDATE label and
+  include source attribution.
+- The source article's original photograph is extracted from its page,
+  prioritizing `og:image` and `twitter:image`, and validated before
+  publication. A small official NEWS NETWORK watermark is added without
+  changing the photograph's dimensions. If no valid photograph is
+  available, the story is published as text-only.
 - The existing SQLite history prevents repeated links and event publication.
 - A combined 30-minute bulletin is retained through `bulletin_state.json`.
 
