@@ -9,6 +9,7 @@ import urllib.request
 import urllib.parse
 import urllib.error
 import feedparser
+from html.parser import HTMLParser
 from datetime import datetime, timezone
 
 # ==========================================
@@ -26,6 +27,9 @@ BULLETIN_EVERY = 1800
 MAX_PER_FEED = 1
 
 DATABASE = "news_seen.db"
+
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+IMAGE_USER_AGENT = "Mozilla/5.0 NEWS-NETWORK/1.0"
 
 # ==========================================
 # NEWS SOURCES
@@ -155,105 +159,324 @@ def escape_html(value):
 # IMAGE COLLECTION
 # ==========================================
 
-def get_image(entry):
-    # First: images supplied directly by the RSS feed.
+class ImageHTMLParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.meta_images = []
+        self.img_images = []
 
-    for item in entry.get("media_content", []):
-        url = item.get("url")
-        if url:
-            return urllib.parse.urljoin(
-                entry.get("link", ""), url
+    def handle_starttag(self, tag, attrs):
+        attributes = {
+            key.lower(): value or ""
+            for key, value in attrs
+        }
+
+        if tag.lower() == "meta":
+            metadata_name = (
+                attributes.get("property")
+                or attributes.get("name")
+                or ""
+            ).lower()
+
+            if metadata_name in (
+                "og:image",
+                "twitter:image",
+                "twitter:image:src"
+            ):
+                content = attributes.get("content", "")
+
+                if content:
+                    self.meta_images.append(content)
+
+        if tag.lower() == "img":
+            image_url = (
+                attributes.get("src")
+                or attributes.get("data-src")
+                or attributes.get("data-original")
+                or ""
             )
 
-    for item in entry.get("media_thumbnail", []):
-        url = item.get("url")
-        if url:
-            return urllib.parse.urljoin(
-                entry.get("link", ""), url
-            )
+            if image_url:
+                self.img_images.append(image_url)
 
-    for item in entry.get("enclosures", []):
-        url = item.get("href")
-        if url and item.get("type", "").startswith("image/"):
-            return urllib.parse.urljoin(
-                entry.get("link", ""), url
-            )
 
-    # Second: look for an image inside the RSS summary.
+def normalize_http_url(url, base_url=""):
+    try:
+        url = html.unescape(str(url or "").strip())
+        url = urllib.parse.urljoin(base_url, url)
+        parts = urllib.parse.urlsplit(url)
 
-    summary = entry.get("summary", "") or ""
+        if parts.scheme.lower() not in ("http", "https"):
+            return None
 
-    match = re.search(
-        r'<img[^>]+src=["\']([^"\']+)["\']',
-        summary,
-        re.IGNORECASE
+        if parts.username or parts.password or not parts.hostname:
+            return None
+
+        return urllib.parse.urlunsplit(parts)
+
+    except (TypeError, ValueError):
+        return None
+
+
+def extract_html_images(page, base_url):
+    parser = ImageHTMLParser()
+
+    try:
+        parser.feed(page)
+    except Exception:
+        return []
+
+    urls = []
+
+    for image_url in parser.meta_images + parser.img_images:
+        normalized = normalize_http_url(image_url, base_url)
+
+        if normalized and normalized not in urls:
+            urls.append(normalized)
+
+    return urls
+
+
+def fetch_article_html(article_url):
+    request = urllib.request.Request(
+        article_url,
+        headers={
+            "User-Agent": IMAGE_USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml"
+        }
     )
 
-    if match:
-        return urllib.parse.urljoin(
-            entry.get("link", ""), html.unescape(match.group(1))
+    with urllib.request.urlopen(
+        request, timeout=12
+    ) as response:
+        content_type = response.headers.get(
+            "Content-Type", ""
+        ).lower()
+
+        if "text/html" not in content_type and "xhtml" not in content_type:
+            raise ValueError("Article URL did not return HTML.")
+
+        return response.read(500000).decode(
+            "utf-8", errors="ignore"
         )
 
-    # Third: look for the article's preview image.
 
+def get_image(entry):
     article_url = entry.get("link", "")
+    candidates = []
 
-    if not article_url.startswith(("http://", "https://")):
+    for item in entry.get("media_content", []) or []:
+        url = normalize_http_url(item.get("url"), article_url)
+
+        if url:
+            candidates.append(url)
+
+    for item in entry.get("media_thumbnail", []) or []:
+        url = normalize_http_url(item.get("url"), article_url)
+
+        if url:
+            candidates.append(url)
+
+    for item in entry.get("enclosures", []) or []:
+        media_type = item.get("type", "")
+        medium = item.get("medium", "")
+        url = item.get("href") or item.get("url")
+
+        if (
+            media_type.lower().startswith("image/")
+            or medium.lower() == "image"
+        ):
+            normalized = normalize_http_url(url, article_url)
+
+            if normalized:
+                candidates.append(normalized)
+
+    html_sources = [entry.get("summary", "") or ""]
+
+    for item in entry.get("content", []) or []:
+        if isinstance(item, dict):
+            html_sources.append(item.get("value", "") or "")
+
+    for source in html_sources:
+        for url in extract_html_images(source, article_url):
+            if url not in candidates:
+                candidates.append(url)
+
+    if candidates:
+        return candidates[0]
+
+    article_url = normalize_http_url(article_url)
+
+    if not article_url:
         return None
 
     try:
-        request = urllib.request.Request(
-            article_url,
-            headers={
-                "User-Agent": "Mozilla/5.0 NEWS-NETWORK/1.0"
-            }
+        page = fetch_article_html(article_url)
+        article_images = extract_html_images(page, article_url)
+
+        if article_images:
+            return article_images[0]
+
+    except urllib.error.HTTPError as error:
+        print(
+            "Article image lookup failed: HTTP "
+            + str(error.code) + "."
+        )
+    except urllib.error.URLError:
+        print("Article image lookup failed: network error.")
+    except Exception as error:
+        print(
+            "Article image lookup failed:",
+            safe_error(error)
         )
 
-        with urllib.request.urlopen(
-            request, timeout=12
-        ) as response:
-            page = response.read(500000).decode(
-                "utf-8", errors="ignore"
-            )
+    return None
 
-        patterns = [
-            r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)',
-            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
-            r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)',
-            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image["\']'
-        ]
 
-        for pattern in patterns:
-            match = re.search(
-                pattern, page, re.IGNORECASE
-            )
+def image_format(image_data):
+    if image_data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
 
-            if match:
-                image_url = html.unescape(match.group(1))
+    if image_data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
 
-                if image_url.startswith(("http://", "https://")):
-                    return image_url
+    if image_data.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
 
-    except Exception:
-        pass
+    if (
+        len(image_data) >= 12
+        and image_data.startswith(b"RIFF")
+        and image_data[8:12] == b"WEBP"
+    ):
+        return "webp"
 
     return None
+
+
+def download_image(image_url, referer=""):
+    normalized = normalize_http_url(image_url)
+
+    if not normalized:
+        raise ValueError("The image URL is invalid.")
+
+    attempts = [referer, ""] if referer else [""]
+
+    last_error = "no response"
+
+    for attempt_referer in attempts:
+        headers = {
+            "User-Agent": IMAGE_USER_AGENT,
+            "Accept": "image/*,*/*;q=0.8"
+        }
+
+        if attempt_referer:
+            headers["Referer"] = attempt_referer
+
+        try:
+            request = urllib.request.Request(
+                normalized, headers=headers
+            )
+
+            with urllib.request.urlopen(
+                request, timeout=12
+            ) as response:
+                image_data = response.read(MAX_IMAGE_BYTES + 1)
+
+            if len(image_data) > MAX_IMAGE_BYTES:
+                raise ValueError("The image exceeds Telegram's size limit.")
+
+            detected_format = image_format(image_data)
+
+            if not detected_format:
+                raise ValueError("The URL did not return a valid image.")
+
+            return image_data, detected_format
+
+        except urllib.error.HTTPError as error:
+            last_error = "HTTP " + str(error.code)
+        except urllib.error.URLError:
+            last_error = "network error"
+        except Exception as error:
+            last_error = safe_error(error)
+
+    raise ValueError("Image retrieval failed: " + last_error + ".")
+
+
+def safe_error(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return "HTTP " + str(error.code)
+
+    if isinstance(error, urllib.error.URLError):
+        return "network error"
+
+    message = str(error)
+
+    if BOT_TOKEN:
+        message = message.replace(BOT_TOKEN, "[REDACTED]")
+
+    return message
 
 
 # ==========================================
 # TELEGRAM CONNECTION
 # ==========================================
 
-def telegram_request(method, data):
+def encode_multipart(data, files):
+    boundary = "----NEWSNETWORK" + str(time.time_ns())
+    body = []
+
+    for key, value in data.items():
+        body.append(
+            ("--" + boundary + "\r\n"
+             'Content-Disposition: form-data; name="' + key + '"\r\n\r\n'
+             + str(value) + "\r\n").encode("utf-8")
+        )
+
+    for field, (filename, file_data) in files.items():
+        content_type = {
+            ".jpg": "image/jpeg",
+            ".png": "image/png",
+            ".gif": "image/gif",
+            ".webp": "image/webp"
+        }.get(filename[-4:].lower(), "application/octet-stream")
+
+        body.append(
+            ("--" + boundary + "\r\n"
+             'Content-Disposition: form-data; name="' + field
+             + '"; filename="' + filename + '"\r\n'
+             'Content-Type: ' + content_type + "\r\n\r\n").encode(
+                 "utf-8"
+             )
+        )
+        body.append(file_data)
+        body.append(b"\r\n")
+
+    body.append(("--" + boundary + "--\r\n").encode("utf-8"))
+
+    return b"".join(body), boundary
+
+
+def telegram_request(method, data, files=None):
     url = (
         "https://api.telegram.org/bot"
         + BOT_TOKEN + "/" + method
     )
 
+    headers = {}
+
+    if files:
+        body, boundary = encode_multipart(data, files)
+        headers["Content-Type"] = (
+            "multipart/form-data; boundary=" + boundary
+        )
+    else:
+        body = json.dumps(data).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
     request = urllib.request.Request(
         url,
-        data=json.dumps(data).encode("utf-8"),
-        headers={"Content-Type": "application/json"}
+        data=body,
+        headers=headers
     )
 
     try:
@@ -265,10 +488,18 @@ def telegram_request(method, data):
             )
 
         if not result.get("ok"):
-            raise Exception("Telegram rejected the request.")
+            raise Exception("Telegram API rejected the request.")
 
         return result
 
+    except urllib.error.HTTPError as error:
+        raise Exception(
+            "Telegram API HTTP "
+            + str(error.code)
+            + "."
+        )
+    except urllib.error.URLError:
+        raise Exception("Telegram network request failed.")
     except Exception:
         raise Exception(
             "Telegram request failed. Check bot token, "
@@ -311,18 +542,30 @@ def send_story(category, title, source, summary, link, photo):
 
     if photo and len(message) <= 1024:
         try:
-            telegram_request("sendPhoto", {
-                "chat_id": CHANNEL,
-                "photo": photo,
-                "caption": message,
-                "parse_mode": "HTML"
-            })
+            image_data, detected_format = download_image(photo, link)
+            filename = "photo." + detected_format
+
+            telegram_request(
+                "sendPhoto",
+                {
+                    "chat_id": CHANNEL,
+                    "caption": message,
+                    "parse_mode": "HTML"
+                },
+                files={
+                    "photo": (filename, image_data)
+                }
+            )
 
             print("Published with photo:", title)
             return True
 
-        except Exception:
-            print("Photo could not be sent. Trying text post.")
+        except Exception as error:
+            print(
+                "Photo could not be sent:",
+                safe_error(error),
+                "Trying text post."
+            )
 
     try:
         telegram_request("sendMessage", {
@@ -335,8 +578,11 @@ def send_story(category, title, source, summary, link, photo):
         print("Published:", title)
         return True
 
-    except Exception:
-        print("Telegram publishing failed. Check connection and permissions.")
+    except Exception as error:
+        print(
+            "Telegram publishing failed:",
+            safe_error(error)
+        )
         return False
 
 
