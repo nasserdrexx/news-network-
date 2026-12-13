@@ -16,40 +16,38 @@ from html.parser import HTMLParser
 from datetime import datetime, timezone
 
 # ==========================================
-# NEWS NETWORK SETTINGS
+# ENTERTAINMENT PULSE SETTINGS
 # ==========================================
 
 BOT_TOKEN = "".join(
     os.getenv("TELEGRAM_BOT_TOKEN", "").split()
 )
 
-CHANNEL = "@news_network_ug"
+CHANNEL = os.getenv("TELEGRAM_CHANNEL") or "@news_network_ug"
 
 CHECK_EVERY = 300
-BULLETIN_EVERY = 1800
 MAX_PER_FEED = 1
 
 DATABASE = "news_seen.db"
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
-IMAGE_USER_AGENT = "Mozilla/5.0 NEWS-NETWORK/1.0"
-LOGO_PATH = os.path.join("assets", "news-network-logo.png")
+IMAGE_USER_AGENT = "Mozilla/5.0 Entertainment-Pulse/1.0"
+LOGO_PATH = os.path.join("assets", "entertainment-pulse-logo.png")
+WATERMARK_PATH = os.path.join(
+    "assets", "entertainment-pulse-watermark.png"
+)
 MAX_TELEGRAM_PHOTO_CAPTION = 1024
 
 PUBLIC_CATEGORIES = (
     "Uganda",
     "Africa",
     "International",
-    "Politics",
-    "Business",
-    "Technology",
-    "Sports",
-    "Entertainment",
-    "Health",
-    "Education",
-    "Science",
-    "Environment",
-    "Security",
+    "Celebrity",
+    "Fashion",
+    "Music",
+    "Film & TV",
+    "Awards & Events",
+    "Beauty & Lifestyle",
 )
 
 # ==========================================
@@ -65,77 +63,54 @@ def google_news(query):
 
 
 SOURCES = {
-    "Uganda": (
+    "Uganda Entertainment": (
         "Uganda",
-        google_news("Uganda news New Vision Daily Monitor NBS Pulse")
+        google_news(
+            "Uganda celebrity entertainment music fashion "
+            "influencer"
+        )
     ),
-    "Africa": (
+    "Africa Entertainment": (
         "Africa",
-        google_news("latest Africa news")
+        google_news(
+            "Africa celebrity entertainment music fashion "
+            "influencer"
+        )
     ),
-    "World": (
+    "International Entertainment": (
         "International",
-        google_news("latest world international news")
+        google_news(
+            "international celebrity entertainment music "
+            "film fashion"
+        )
     ),
-    "BBC World": (
+    "BBC Entertainment": (
         "International",
-        "https://feeds.bbci.co.uk/news/world/rss.xml"
+        "https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml"
     ),
-    "BBC Africa": (
-        "Africa",
-        "https://feeds.bbci.co.uk/news/world/africa/rss.xml"
+    "Billboard": (
+        "Music",
+        "https://www.billboard.com/feed/"
     ),
-    "BBC Business": (
-        "Business",
-        "https://feeds.bbci.co.uk/news/business/rss.xml"
+    "Rolling Stone": (
+        "Music",
+        "https://www.rollingstone.com/music/music-news/feed/"
     ),
-    "BBC Technology": (
-        "Technology",
-        "https://feeds.bbci.co.uk/news/technology/rss.xml"
+    "Variety": (
+        "Film & TV",
+        "https://variety.com/feed/"
     ),
-    "BBC Sports": (
-        "Sports",
-        "https://feeds.bbci.co.uk/sport/rss.xml"
+    "The Guardian Culture": (
+        "International",
+        "https://www.theguardian.com/us/culture/rss"
     ),
-    "Sports": (
-        "Sports",
-        google_news("latest world football sports news")
+    "Vogue": (
+        "Fashion",
+        "https://www.vogue.com/feed/rss"
     ),
-    "Business": (
-        "Business",
-        google_news("latest global business economy news")
-    ),
-    "Technology": (
-        "Technology",
-        google_news("latest technology science AI news")
-    ),
-    "Entertainment": (
-        "Entertainment",
-        google_news("latest entertainment music film news")
-    ),
-    "Health": (
-        "Health",
-        google_news("latest global health news")
-    ),
-    "Education": (
-        "Education",
-        google_news("latest education news")
-    ),
-    "Environment": (
-        "Environment",
-        google_news("latest climate environment news")
-    ),
-    "Politics": (
-        "Politics",
-        google_news("latest politics government news Uganda Africa world")
-    ),
-    "Security": (
-        "Security",
-        google_news("latest public safety security news Uganda Africa")
-    ),
-    "Science": (
-        "Science",
-        google_news("latest science discoveries research news")
+    "Fashionista": (
+        "Fashion",
+        "https://fashionista.com/.rss/full"
     ),
 }
 
@@ -257,7 +232,7 @@ def remember_event(db, title, link):
 
 def set_user_preference(db, chat_id, category, enabled=True):
     if category not in PUBLIC_CATEGORIES:
-        raise ValueError("Unknown NEWS NETWORK category.")
+        raise ValueError("Unknown Entertainment Pulse category.")
 
     db.execute(
         """
@@ -711,13 +686,26 @@ def load_logo():
         raise ValueError("The official logo is unavailable.") from error
 
 
+def load_watermark():
+    try:
+        with open(WATERMARK_PATH, "rb") as watermark_file:
+            watermark_data = watermark_file.read()
+
+        validate_image(watermark_data)
+        return watermark_data
+    except Exception as error:
+        raise ValueError(
+            "The official watermark is unavailable."
+        ) from error
+
+
 def prepare_story_image(photo, article_link):
     if not photo:
         return None
 
     try:
         image_data, _ = download_image(photo, article_link)
-        return brand_photo(image_data, load_logo())
+        return brand_photo(image_data, load_watermark())
     except Exception as error:
         print(
             "Photograph could not be branded:",
@@ -811,6 +799,53 @@ def make_summary(title, source, feed_summary, article_text=""):
     return summary
 
 
+ENTERTAINMENT_TERMS = (
+    "actor", "actress", "celebrity", "singer", "musician",
+    "rapper", "band", "album", "song", "single", "music",
+    "movie", "film", "television", "tv", "series", "premiere",
+    "release", "concert", "tour", "festival", "award",
+    "fashion", "designer", "runway", "red carpet", "outfit",
+    "style", "beauty", "makeup", "influencer", "gossip",
+    "wedding", "engagement", "relationship", "dating",
+    "marriage", "divorce", "couple", "pop culture",
+    "entertainment", "producer", "director", "superstar",
+    "fashion week", "lifestyle", "social media personality"
+)
+
+UNRELATED_TERMS = (
+    "politics", "political", "election", "government",
+    "president", "minister", "parliament", "cabinet", "budget",
+    "inflation", "economy", "economic", "currency", "court",
+    "police", "crime", "security", "war", "conflict", "health",
+    "hospital", "disease", "outbreak", "education", "school",
+    "university", "science", "climate", "weather", "flood",
+    "earthquake", "sports", "football", "basketball", "rugby"
+)
+
+RUMOR_TERMS = (
+    "rumor", "rumour", "unconfirmed", "unverified",
+    "speculation", "fan theory", "hoax", "alleged",
+    "allegedly"
+)
+
+
+def is_entertainment_story(title, summary=""):
+    text = (clean_text(title) + " " + clean_text(summary)).lower()
+    entertainment_match = any(
+        term in text for term in ENTERTAINMENT_TERMS
+    )
+    unrelated_match = any(
+        term in text for term in UNRELATED_TERMS
+    )
+
+    return entertainment_match and not unrelated_match
+
+
+def is_rumor_story(title, summary=""):
+    text = (clean_text(title) + " " + clean_text(summary)).lower()
+    return any(term in text for term in RUMOR_TERMS)
+
+
 def classify_story(title, summary):
     text = (clean_text(title) + " " + clean_text(summary)).lower()
 
@@ -818,18 +853,23 @@ def classify_story(title, summary):
         "breaking", "just in", "developing", "urgent",
         "emergency alert", "live update"
     )):
-        return "BREAKING NEWS"
+        return "BREAKING ENTERTAINMENT NEWS"
 
     if any(word in text for word in (
-        "president", "parliament", "election", "government",
-        "cabinet", "court", "war", "attack", "crisis",
-        "outbreak", "earthquake", "flood", "drought",
-        "collapse", "interest rate", "inflation", "budget",
-        "military", "security", "deadly", "fatal"
+        "fashion", "designer", "runway", "red carpet",
+        "outfit", "style", "beauty", "makeup", "fashion week"
     )):
-        return "MAJOR NEWS"
+        return "FASHION UPDATE"
 
-    return "NEWS UPDATE"
+    if any(word in text for word in (
+        "actor", "actress", "celebrity", "singer", "musician",
+        "rapper", "band", "star", "superstar", "influencer",
+        "social media personality", "wedding", "engagement",
+        "relationship", "dating", "marriage", "divorce"
+    )):
+        return "CELEBRITY NEWS"
+
+    return "ENTERTAINMENT UPDATE"
 
 
 # ==========================================
@@ -837,7 +877,7 @@ def classify_story(title, summary):
 # ==========================================
 
 def encode_multipart(data, files):
-    boundary = "----NEWSNETWORK" + str(time.time_ns())
+    boundary = "----ENTERTAINMENTPULSE" + str(time.time_ns())
     body = []
 
     for key, value in data.items():
@@ -923,8 +963,33 @@ def telegram_request(method, data, files=None):
 
 
 # ==========================================
-# PROFESSIONAL NEWS POSTS
+# PROFESSIONAL ENTERTAINMENT POSTS
 # ==========================================
+
+def make_importance(story_type):
+    if story_type == "BREAKING ENTERTAINMENT NEWS":
+        return (
+            "This confirmed development could immediately change "
+            "the entertainment story and deserves close attention."
+        )
+
+    if story_type == "CELEBRITY NEWS":
+        return (
+            "This update adds a verified development to a public "
+            "figure's career, public life or personal announcement."
+        )
+
+    if story_type == "FASHION UPDATE":
+        return (
+            "This update highlights a notable look or fashion "
+            "development with relevance to current style and pop culture."
+        )
+
+    return (
+        "This update adds a confirmed development to current "
+        "entertainment, music, film or television coverage."
+    )
+
 
 def make_message(
     category,
@@ -932,7 +997,7 @@ def make_message(
     source,
     summary,
     link,
-    story_type="NEWS UPDATE"
+    story_type="ENTERTAINMENT UPDATE"
 ):
     date = datetime.now(timezone.utc).strftime(
         "%d %b %Y · %H:%M UTC"
@@ -941,13 +1006,16 @@ def make_message(
     title = truncate_text(title, 180)
     source = truncate_text(source, 100)
     summary = truncate_text(summary, 500)
+    importance = make_importance(story_type)
     message = (
-        "<b>NEWS NETWORK</b>\n"
+        "<b>ENTERTAINMENT PULSE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "<b>" + escape_html(story_type) + "</b> · "
         + escape_html(category) + "\n\n"
         "<b>" + escape_html(title) + "</b>\n\n"
         + escape_html(summary) + "\n\n"
+        "<b>Why this is important</b>\n"
+        + escape_html(importance) + "\n\n"
         "<b>Source:</b> " + escape_html(source) + "\n"
         "<b>Updated:</b> " + date + "\n\n"
         "For more details, tap below.\n"
@@ -958,12 +1026,14 @@ def make_message(
     if len(message) > MAX_TELEGRAM_PHOTO_CAPTION:
         summary = truncate_text(summary, 380)
         message = (
-            "<b>NEWS NETWORK</b>\n"
+            "<b>ENTERTAINMENT PULSE</b>\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "<b>" + escape_html(story_type) + "</b> · "
             + escape_html(category) + "\n\n"
             "<b>" + escape_html(title) + "</b>\n\n"
             + escape_html(summary) + "\n\n"
+            "<b>Why this is important</b>\n"
+            + escape_html(importance) + "\n\n"
             "<b>Source:</b> " + escape_html(source) + "\n"
             "<b>Updated:</b> " + date + "\n\n"
             "For more details, tap below.\n"
@@ -981,7 +1051,7 @@ def send_story(
     summary,
     link,
     photo,
-    story_type="NEWS UPDATE"
+    story_type="ENTERTAINMENT UPDATE"
 ):
     message = make_message(
         category,
@@ -1000,7 +1070,7 @@ def send_story(
 
             if prepared_image:
                 image_data, detected_format = prepared_image
-                filename = "news-network-photo." + detected_format
+                filename = "entertainment-pulse-photo." + detected_format
 
                 telegram_request(
                     "sendPhoto",
@@ -1025,6 +1095,31 @@ def send_story(
             )
 
     try:
+        logo_data = load_logo()
+        telegram_request(
+            "sendPhoto",
+            {
+                "chat_id": CHANNEL,
+                "caption": message,
+                "parse_mode": "HTML"
+            },
+            files={
+                "photo": (
+                    "entertainment-pulse-logo.png",
+                    logo_data
+                )
+            }
+        )
+        print("Published with official logo:", title)
+        return True
+    except Exception as error:
+        print(
+            "Logo fallback could not be sent:",
+            safe_error(error),
+            "Trying a text post."
+        )
+
+    try:
         telegram_request("sendMessage", {
             "chat_id": CHANNEL,
             "text": message,
@@ -1044,74 +1139,7 @@ def send_story(
 
 
 # ==========================================
-# 30-MINUTE NEWS BULLETIN
-# ==========================================
-
-def send_bulletin(stories):
-    if not stories:
-        return
-
-    message = (
-        "<b>NEWS NETWORK</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "<b>30-MINUTE NEWS BULLETIN</b>\n\n"
-    )
-
-    for story in stories:
-        item = (
-            "<b>" + escape_html(story["story_type"]) + "</b> · "
-            + escape_html(story["category"]) + "\n"
-            "<b>" + escape_html(story["title"]) + "</b>\n"
-            + escape_html(truncate_text(story["summary"], 240)) + "\n"
-            "<b>Source:</b> " + escape_html(story["source"]) + "\n"
-            "For more details, tap below.\n"
-            '<a href="' + escape_html(story["link"]) +
-            '">Read more</a>\n\n'
-        )
-
-        if len(message) + len(item) > 3800:
-            break
-
-        message += item
-
-    try:
-        logo_data = load_logo()
-        telegram_request(
-            "sendPhoto",
-            {
-                "chat_id": CHANNEL,
-                "caption": (
-                    "<b>NEWS NETWORK</b>\n"
-                    "<b>30-MINUTE NEWS BULLETIN</b>"
-                ),
-                "parse_mode": "HTML"
-            },
-            files={
-                "photo": ("news-network-logo.png", logo_data)
-            }
-        )
-    except Exception as error:
-        print(
-            "Bulletin logo could not be sent:",
-            safe_error(error)
-        )
-
-    try:
-        telegram_request("sendMessage", {
-            "chat_id": CHANNEL,
-            "text": message,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True
-        })
-
-        print("30-minute bulletin published.")
-
-    except Exception:
-        print("Bulletin publishing failed.")
-
-
-# ==========================================
-# COLLECT AND PUBLISH NEWS
+# COLLECT AND PUBLISH ENTERTAINMENT
 # ==========================================
 
 def get_article_data(entry):
@@ -1149,6 +1177,9 @@ def build_candidate(entry, category, feed_name):
     if not link or not title:
         return None
 
+    if not is_entertainment_story(title):
+        return None
+
     source = feed_name
     entry_source = entry.get("source") or {}
 
@@ -1163,6 +1194,12 @@ def build_candidate(entry, category, feed_name):
         feed_summary,
         article_text
     )
+
+    if (
+        not is_entertainment_story(title, summary)
+        or is_rumor_story(title, summary)
+    ):
+        return None
 
     return {
         "category": category,
@@ -1232,7 +1269,7 @@ def merge_candidates(candidates):
     return story
 
 
-def collect_news(db):
+def collect_entertainment(db):
     new_stories = []
     candidates = []
 
@@ -1291,7 +1328,7 @@ def collect_news(db):
 
 
 # ==========================================
-# MAIN AUTOMATIC NEWS SYSTEM
+# MAIN AUTOMATIC ENTERTAINMENT SYSTEM
 # ==========================================
 
 def main():
@@ -1301,36 +1338,11 @@ def main():
 
     db = setup_database()
 
-    print("NEWS NETWORK scheduled run started.")
+    print("ENTERTAINMENT PULSE scheduled run started.")
 
-    # Collect and publish new stories.
-    stories = collect_news(db)
+    collect_entertainment(db)
 
-    # Keep bulletin history between GitHub Actions runs.
-    state_file = "bulletin_state.json"
-
-    try:
-        with open(state_file, "r") as file:
-            state = json.load(file)
-    except (FileNotFoundError, json.JSONDecodeError):
-        state = {
-            "last_bulletin": 0,
-            "pending": []
-        }
-
-    state["pending"].extend(stories)
-
-    now = time.time()
-
-    if now - state["last_bulletin"] >= BULLETIN_EVERY:
-        send_bulletin(state["pending"])
-        state["pending"] = []
-        state["last_bulletin"] = now
-
-    with open(state_file, "w") as file:
-        json.dump(state, file)
-
-    print("NEWS NETWORK scheduled run completed.")
+    print("ENTERTAINMENT PULSE scheduled run completed.")
 
 
 if __name__ == "__main__":

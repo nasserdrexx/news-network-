@@ -4,7 +4,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "assets" / "news-network-logo.png"
+OUTPUT = ROOT / "assets" / "entertainment-pulse-logo.png"
+WATERMARK_OUTPUT = (
+    ROOT / "assets" / "entertainment-pulse-watermark.png"
+)
 
 
 def font(size, bold=False):
@@ -36,89 +39,93 @@ def generate_logo():
     draw.rounded_rectangle(
         (16, 16, 496, 496),
         radius=92,
-        fill=(7, 26, 51, 255)
+        fill=(20, 12, 45, 255)
+    )
+    draw.rounded_rectangle(
+        (36, 36, 476, 476),
+        radius=74,
+        outline=(255, 191, 72, 255),
+        width=5
     )
 
-    draw.ellipse(
-        (130, 88, 382, 340),
-        fill=(22, 136, 219, 255),
-        outline=(234, 252, 255, 255),
-        width=10
+    draw.polygon(
+        [(256, 76), (281, 132), (341, 139),
+         (296, 181), (307, 241), (256, 211),
+         (205, 241), (216, 181), (171, 139),
+         (231, 132)],
+        fill=(255, 191, 72, 255)
+    )
+    draw.polygon(
+        [(196, 154), (332, 210), (196, 266)],
+        fill=(255, 77, 124, 255)
+    )
+    draw.arc(
+        (116, 113, 396, 393),
+        start=190,
+        end=350,
+        fill=(69, 214, 255, 255),
+        width=12
     )
 
-    draw.arc(
-        (130, 88, 382, 340),
-        start=95,
-        end=265,
-        fill=(234, 252, 255, 255),
-        width=10
-    )
-    draw.arc(
-        (130, 88, 382, 340),
-        start=275,
-        end=445,
-        fill=(234, 252, 255, 255),
-        width=10
-    )
-
-    draw.line(
-        (130, 214, 382, 214),
-        fill=(234, 252, 255, 255),
-        width=10
-    )
-    draw.arc(
-        (190, 88, 322, 340),
-        start=80,
-        end=280,
-        fill=(234, 252, 255, 255),
-        width=10
-    )
-    draw.arc(
-        (190, 88, 322, 340),
-        start=260,
-        end=460,
-        fill=(234, 252, 255, 255),
-        width=10
-    )
-
-    draw.arc(
-        (373, 90, 448, 224),
-        start=285,
-        end=65,
-        fill=(255, 77, 103, 255),
-        width=14
-    )
-    draw.arc(
-        (398, 69, 487, 234),
-        start=285,
-        end=65,
-        fill=(255, 77, 103, 255),
-        width=14
-    )
-    draw.ellipse(
-        (364, 88, 396, 120),
-        fill=(255, 77, 103, 255)
-    )
-
-    name_font = font(52, bold=True)
-    name = "NEWS NETWORK"
+    name_font = font(45, bold=True)
+    name = "ENTERTAINMENT"
     name_box = draw.textbbox((0, 0), name, font=name_font)
     name_width = name_box[2] - name_box[0]
     draw.text(
-        ((size - name_width) / 2, 375),
+        ((size - name_width) / 2, 365),
         name,
         fill=(255, 255, 255, 255),
         font=name_font
     )
-    draw.rounded_rectangle(
-        (126, 436, 386, 444),
-        radius=4,
-        fill=(69, 215, 255, 255)
+
+    pulse_font = font(34, bold=True)
+    pulse = "PULSE"
+    pulse_box = draw.textbbox((0, 0), pulse, font=pulse_font)
+    pulse_width = pulse_box[2] - pulse_box[0]
+    draw.text(
+        ((size - pulse_width) / 2, 420),
+        pulse,
+        fill=(255, 191, 72, 255),
+        font=pulse_font
     )
 
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     image.save(OUTPUT, format="PNG", optimize=True)
 
 
+def generate_watermark():
+    size = 512
+    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+
+    draw.rounded_rectangle(
+        (56, 56, 456, 456),
+        radius=92,
+        fill=(20, 12, 45, 210)
+    )
+    draw.polygon(
+        [(256, 112), (282, 171), (346, 179),
+         (298, 224), (309, 288), (256, 257),
+         (203, 288), (214, 224), (166, 179),
+         (230, 171)],
+        fill=(255, 191, 72, 255)
+    )
+    draw.polygon(
+        [(205, 191), (329, 242), (205, 293)],
+        fill=(255, 77, 124, 255)
+    )
+    draw.arc(
+        (111, 112, 401, 402),
+        start=190,
+        end=350,
+        fill=(69, 214, 255, 255),
+        width=14
+    )
+
+    WATERMARK_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    image.save(WATERMARK_OUTPUT, format="PNG", optimize=True)
+
+
 if __name__ == "__main__":
     generate_logo()
+    generate_watermark()

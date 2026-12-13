@@ -1,4 +1,4 @@
-name: NEWS NETWORK Automation
+name: Entertainment Pulse Automation
 
 on:
   schedule:
@@ -9,11 +9,11 @@ permissions:
   contents: write
 
 concurrency:
-  group: news-network
+  group: entertainment-pulse
   cancel-in-progress: false
 
 jobs:
-  publish-news:
+  publish-entertainment:
     runs-on: ubuntu-latest
 
     steps:
@@ -31,15 +31,16 @@ jobs:
       - name: Run tests
         run: python -m unittest discover -s tests -v
 
-      - name: Run news publisher
+      - name: Run entertainment publisher
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL: ${{ secrets.TELEGRAM_CHANNEL }}
         run: python main.py
 
-      - name: Save news history
+      - name: Save entertainment history
         run: |
-          git config user.name "NEWS NETWORK Bot"
-          git config user.email "news-network-bot@users.noreply.github.com"
-          git add news_seen.db bulletin_state.json
-          git diff --cached --quiet || git commit -m "Update news history"
+          git config user.name "Entertainment Pulse Bot"
+          git config user.email "entertainment-pulse-bot@users.noreply.github.com"
+          git add news_seen.db
+          git diff --cached --quiet || git commit -m "Update entertainment history"
           git push
