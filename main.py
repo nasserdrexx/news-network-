@@ -1100,43 +1100,6 @@ def telegram_request(method, data, files=None):
 # PROFESSIONAL ENTERTAINMENT POSTS
 # ==========================================
 
-def make_importance(story_type):
-    if story_type == "BREAKING MUSIC NEWS":
-        return (
-            "This confirmed music development could immediately "
-            "change the artist or industry story and deserves close attention."
-        )
-
-    if story_type == "MUSIC RELEASE":
-        return (
-            "This verified release adds a new work to the artist's "
-            "catalog and gives listeners a current music update."
-        )
-
-    if story_type == "MUSIC EVENT":
-        return (
-            "This confirmed event gives fans key information about "
-            "a live performance, tour or music festival."
-        )
-
-    if story_type == "MUSIC ACHIEVEMENT":
-        return (
-            "This confirmed achievement marks a measurable music "
-            "chart, award or career milestone."
-        )
-
-    if story_type == "MUSIC INDUSTRY":
-        return (
-            "This development affects music business, distribution, "
-            "rights or the wider international music industry."
-        )
-
-    return (
-        "This update adds a confirmed development to current "
-        "musician, artist and music-industry coverage."
-    )
-
-
 def make_message(
     category,
     title,
@@ -1152,7 +1115,6 @@ def make_message(
     title = truncate_text(title, 180)
     source = truncate_text(source, 100)
     summary = truncate_text(summary, 500)
-    importance = make_importance(story_type)
     message = (
         "<b>ENTERTAINMENT PULSE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
@@ -1160,8 +1122,6 @@ def make_message(
         + escape_html(category) + "\n\n"
         "<b>" + escape_html(title) + "</b>\n\n"
         + escape_html(summary) + "\n\n"
-        "<b>Why this is important</b>\n"
-        + escape_html(importance) + "\n\n"
         "<b>Source:</b> " + escape_html(source) + "\n"
         "<b>Updated:</b> " + date + "\n\n"
         "For more details, tap below.\n"
@@ -1178,8 +1138,6 @@ def make_message(
             + escape_html(category) + "\n\n"
             "<b>" + escape_html(title) + "</b>\n\n"
             + escape_html(summary) + "\n\n"
-            "<b>Why this is important</b>\n"
-            + escape_html(importance) + "\n\n"
             "<b>Source:</b> " + escape_html(source) + "\n"
             "<b>Updated:</b> " + date + "\n\n"
             "For more details, tap below.\n"

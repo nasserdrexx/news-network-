@@ -56,7 +56,8 @@ class EntertainmentPulseTests(unittest.TestCase):
 
         self.assertIn("<b>ENTERTAINMENT PULSE</b>", message)
         self.assertIn("<b>MUSIC RELEASE</b>", message)
-        self.assertIn("<b>Why this is important</b>", message)
+        self.assertNotIn("Why this is important", message)
+        self.assertNotIn("why is this important", message.lower())
         self.assertIn("For more details, tap below.", message)
         self.assertIn('>Read more</a>', message)
         self.assertNotIn("Why it matters", message)

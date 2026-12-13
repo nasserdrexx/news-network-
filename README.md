@@ -14,8 +14,7 @@ international music news.
   entertainment are excluded.
 - Rumour language is rejected and confirmed information is described as
   confirmed.
-- Posts contain an original summary, source attribution, a
-  `Why this is important` section, the sentence
+- Posts contain an original summary, source attribution, the sentence
   `For more details, tap below.` and a link labelled exactly `Read more`.
 - Original article photographs are preferred. The photograph is validated,
   resized and branded with the transparent Entertainment Pulse watermark.
