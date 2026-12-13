@@ -5,6 +5,11 @@ on:
     branches:
       - main
     paths:
+      - main.py
+      - requirements.txt
+      - tests/**
+      - scripts/**
+      - assets/**
       - .github/workflows/entertainment-pulse.yml
   schedule:
     - cron: "*/5 * * * *"
