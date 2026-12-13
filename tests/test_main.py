@@ -2,6 +2,7 @@ import io
 import sqlite3
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -29,26 +30,32 @@ class EntertainmentPulseTests(unittest.TestCase):
             watermark_data = watermark_file.read()
         with open("assets/entertainment-pulse-logo.svg") as svg_file:
             svg = svg_file.read()
+        for filename in (
+            "entertainment-pulse-avatar.png",
+            "entertainment-pulse-banner.png",
+        ):
+            with open("assets/" + filename, "rb") as asset_file:
+                main.validate_image(asset_file.read())
 
         self.assertEqual(main.validate_image(logo_data), (512, 512))
         self.assertEqual(
             main.validate_image(watermark_data), (512, 512)
         )
-        self.assertIn("Entertainment Pulse", svg)
+        self.assertIn("ENTERTAINMENT PULSE", svg)
         self.assertNotIn("NEWS NETWORK", svg)
 
     def test_message_has_entertainment_formatting_and_link(self):
         message = main.make_message(
-            "Celebrity",
+            "Uganda",
             "Singer announces a new album",
             "Example Entertainment",
             "The singer confirmed the album and release date.",
             "https://example.com/article",
-            "CELEBRITY NEWS"
+            "MUSIC RELEASE"
         )
 
         self.assertIn("<b>ENTERTAINMENT PULSE</b>", message)
-        self.assertIn("<b>CELEBRITY NEWS</b>", message)
+        self.assertIn("<b>MUSIC RELEASE</b>", message)
         self.assertIn("<b>Why this is important</b>", message)
         self.assertIn("For more details, tap below.", message)
         self.assertIn('>Read more</a>', message)
@@ -56,12 +63,15 @@ class EntertainmentPulseTests(unittest.TestCase):
         self.assertNotIn("Read full story", message)
         self.assertLessEqual(len(message), 1024)
 
-    def test_entertainment_relevance_and_rumor_filtering(self):
+    def test_music_relevance_and_rumor_filtering(self):
         self.assertTrue(main.is_entertainment_story(
             "Ugandan singer announces a new album"
         ))
         self.assertFalse(main.is_entertainment_story(
             "Government announces a new budget"
+        ))
+        self.assertFalse(main.is_entertainment_story(
+            "Actor announces engagement"
         ))
         self.assertTrue(main.is_rumor_story(
             "Celebrity unconfirmed relationship rumor"
@@ -73,28 +83,28 @@ class EntertainmentPulseTests(unittest.TestCase):
                 "Breaking: singer announces surprise album",
                 "Confirmed details"
             ),
-            "BREAKING ENTERTAINMENT NEWS"
+            "BREAKING MUSIC NEWS"
         )
         self.assertEqual(
             main.classify_story(
-                "Actor announces engagement",
-                "The couple confirmed the news"
+                "Singer announces a new album",
+                "The artist confirmed the music release"
             ),
-            "CELEBRITY NEWS"
+            "MUSIC RELEASE"
         )
         self.assertEqual(
             main.classify_story(
-                "Designer presents a red-carpet outfit",
-                "Fashion event"
+                "Band announces a concert tour",
+                "Live music event"
             ),
-            "FASHION UPDATE"
+            "MUSIC EVENT"
         )
         self.assertEqual(
             main.classify_story(
-                "Series receives a new release date",
-                "The show returns"
+                "Music label announces a streaming partnership",
+                "The music industry agreement"
             ),
-            "ENTERTAINMENT UPDATE"
+            "MUSIC INDUSTRY"
         )
 
     def test_informative_summary(self):
@@ -110,18 +120,18 @@ class EntertainmentPulseTests(unittest.TestCase):
         self.assertIn("twelve songs", summary)
         self.assertIn("concert tour", summary)
 
-    def test_fashion_summary(self):
+    def test_music_industry_summary(self):
         summary = main.make_summary(
-            "Designer unveils a fashion-week collection",
-            "Example Fashion",
-            "The designer presented the collection today.",
-            "The runway featured bold colors and new silhouettes. "
-            "The collection will reach stores this season."
+            "Music label announces a streaming partnership",
+            "Example Music",
+            "The label announced the partnership today.",
+            "The agreement expands global distribution. "
+            "The music industry deal begins this season."
         )
 
-        self.assertIn("presented the collection", summary)
-        self.assertIn("bold colors", summary)
-        self.assertIn("stores this season", summary)
+        self.assertIn("announced the partnership", summary)
+        self.assertIn("global distribution", summary)
+        self.assertIn("begins this season", summary)
 
     def test_article_text_extraction(self):
         text = main.extract_article_text(
@@ -204,7 +214,7 @@ class EntertainmentPulseTests(unittest.TestCase):
                     return_value=(b"image", "jpg")
                 ):
                     success = main.send_story(
-                        "Celebrity",
+                        "Uganda",
                         "Singer announces album",
                         "Example Entertainment",
                         "The singer confirmed the album.",
@@ -230,10 +240,10 @@ class EntertainmentPulseTests(unittest.TestCase):
                 main, "load_logo", return_value=b"logo"
             ):
                 success = main.send_story(
-                    "Fashion",
-                    "Designer presents new collection",
-                    "Example Fashion",
-                    "The collection debuted at a fashion event.",
+                    "Africa",
+                    "Ghanaian singer presents new album",
+                    "Example Music",
+                    "The album debuted at a music event.",
                     "https://example.com/article",
                     None
                 )
@@ -250,7 +260,7 @@ class EntertainmentPulseTests(unittest.TestCase):
             ),
             SimpleNamespace(
                 link="https://example.com/b",
-                title="Actor attends a film premiere"
+                title=                "International musician announces tour"
             )
         ]
 
@@ -266,7 +276,7 @@ class EntertainmentPulseTests(unittest.TestCase):
                 "article_text": "",
                 "link": entry.link,
                 "photo": None,
-                "story_type": "CELEBRITY NEWS",
+                "story_type": "MUSIC EVENT",
             }
 
         sent = []
@@ -313,20 +323,97 @@ class EntertainmentPulseTests(unittest.TestCase):
         self.assertFalse(hasattr(main, "BULLETIN_EVERY"))
 
     def test_workflow_runs_every_five_minutes(self):
-        with open(".github/workflows/news-network.yml") as workflow:
+        with open(".github/workflows/entertainment-pulse.yml") as workflow:
             content = workflow.read()
 
         self.assertIn('cron: "*/5 * * * *"', content)
         self.assertIn("paths:", content)
-        self.assertIn(".github/workflows/news-network.yml", content)
+        self.assertIn(".github/workflows/entertainment-pulse.yml", content)
         self.assertNotIn("bulletin_state", content)
         self.assertIn("TELEGRAM_BOT_TOKEN", content)
 
-    def test_sources_are_entertainment_only(self):
+    def test_sources_are_music_only(self):
         self.assertGreaterEqual(len(main.SOURCES), 10)
         for _, (category, url) in main.SOURCES.items():
             self.assertIn(category, main.PUBLIC_CATEGORIES)
             self.assertIn("http", url)
+
+    def test_normalized_urls_prevent_tracking_duplicates(self):
+        first = main.normalize_story_url(
+            "HTTPS://Example.com/Music/Release/?utm_source=x#top"
+        )
+        second = main.normalize_story_url(
+            "https://example.com/Music/Release/"
+        )
+        self.assertEqual(first, second)
+        main.remember_story(self.database, first)
+        self.assertTrue(main.already_published(self.database, second))
+
+    def test_database_persists_across_separate_connections(self):
+        main.remember_story(
+            self.database, "https://example.com/music/story"
+        )
+        self.database.close()
+        self.database = main.setup_database()
+        self.assertTrue(main.already_published(
+            self.database, "https://example.com/music/story"
+        ))
+
+    def test_no_new_stories_reports_success_without_posting(self):
+        metrics = main.new_metrics()
+        metrics["run_succeeded"] = True
+        output = io.StringIO()
+
+        with redirect_stdout(output):
+            main.print_report(metrics)
+
+        report = output.getvalue()
+        self.assertIn("RUN SUCCESSFUL", report)
+        self.assertIn("No Telegram post was necessary", report)
+        self.assertIn("Duplicate history preserved", report)
+
+    def test_source_failure_does_not_stop_other_sources(self):
+        metrics = main.new_metrics()
+        entries = [SimpleNamespace(
+            link="https://example.com/music",
+            title="Ugandan singer releases album"
+        )]
+
+        def fake_fetch(_url, feed_name):
+            if feed_name == "Broken":
+                raise RuntimeError("temporary failure")
+            return SimpleNamespace(entries=entries)
+
+        def fake_candidate(*_args):
+            return {
+                "category": "Uganda",
+                "title": "Ugandan singer releases album",
+                "source": "Working",
+                "summary": "The singer confirmed the album.",
+                "article_text": "",
+                "link": "https://example.com/music",
+                "photo": None,
+                "story_type": "MUSIC RELEASE",
+            }
+
+        with patch.object(main, "SOURCES", {
+            "Broken": ("Uganda", "https://example.com/broken"),
+            "Working": ("Uganda", "https://example.com/working"),
+        }):
+            with patch.object(main, "fetch_feed", fake_fetch):
+                with patch.object(
+                    main, "build_candidate", fake_candidate
+                ):
+                    with patch.object(
+                        main, "send_story", return_value=True
+                    ):
+                        stories = main.collect_entertainment(
+                            self.database, metrics
+                        )
+
+        self.assertEqual(len(stories), 1)
+        self.assertEqual(metrics["sources_failed"], ["Broken"])
+        self.assertEqual(metrics["sources_success"], ["Working"])
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ on:
     branches:
       - main
     paths:
-      - .github/workflows/news-network.yml
+      - .github/workflows/entertainment-pulse.yml
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
@@ -20,6 +20,7 @@ concurrency:
 jobs:
   publish-entertainment:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Get project files
@@ -40,12 +41,16 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL: ${{ secrets.TELEGRAM_CHANNEL }}
+          ENTERTAINMENT_PULSE_SCHEDULE_CONFIGURED: "true"
         run: python main.py
 
       - name: Save entertainment history
+        if: always()
         run: |
           git config user.name "Entertainment Pulse Bot"
           git config user.email "entertainment-pulse-bot@users.noreply.github.com"
           git add news_seen.db
-          git diff --cached --quiet || git commit -m "Update entertainment history"
-          git push
+          git diff --cached --quiet || git commit \
+            -m "Update Entertainment Pulse publishing history" \
+            -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+          git push origin HEAD:main

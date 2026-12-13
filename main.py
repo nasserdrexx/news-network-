@@ -7,6 +7,7 @@ import sqlite3
 import html
 import hashlib
 import io
+import sys
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -23,7 +24,7 @@ BOT_TOKEN = "".join(
     os.getenv("TELEGRAM_BOT_TOKEN", "").split()
 )
 
-CHANNEL = os.getenv("TELEGRAM_CHANNEL") or "@news_network_ug"
+CHANNEL = os.getenv("TELEGRAM_CHANNEL") or "@entertainment_pulse"
 
 CHECK_EVERY = 300
 MAX_PER_FEED = 1
@@ -42,12 +43,6 @@ PUBLIC_CATEGORIES = (
     "Uganda",
     "Africa",
     "International",
-    "Celebrity",
-    "Fashion",
-    "Music",
-    "Film & TV",
-    "Awards & Events",
-    "Beauty & Lifestyle",
 )
 
 # ==========================================
@@ -63,54 +58,99 @@ def google_news(query):
 
 
 SOURCES = {
-    "Uganda Entertainment": (
+    "Uganda Music": (
         "Uganda",
         google_news(
-            "Uganda celebrity entertainment music fashion "
-            "influencer"
+            "Uganda music Afrobeats Afropop musician singer "
+            "album song concert"
         )
     ),
-    "Africa Entertainment": (
+    "Uganda Music Releases": (
+        "Uganda",
+        google_news(
+            "Uganda musician new music release music video "
+            "collaboration"
+        )
+    ),
+    "Uganda Music Industry": (
+        "Uganda",
+        google_news(
+            "Uganda music award chart concert tour record label "
+            "artist announcement"
+        )
+    ),
+    "Nigerian Afrobeats": (
         "Africa",
         google_news(
-            "Africa celebrity entertainment music fashion "
-            "influencer"
+            "Nigeria Afrobeats musician singer album song "
+            "music video collaboration"
         )
     ),
-    "International Entertainment": (
+    "Ghana Music": (
+        "Africa",
+        google_news(
+            "Ghana music musician singer album song concert "
+            "collaboration"
+        )
+    ),
+    "South Africa Amapiano": (
+        "Africa",
+        google_news(
+            "South Africa Amapiano music musician album song "
+            "concert"
+        )
+    ),
+    "Tanzania Bongo Flava": (
+        "Africa",
+        google_news(
+            "Tanzania Bongo Flava musician singer album song "
+            "music video"
+        )
+    ),
+    "Kenya Music": (
+        "Africa",
+        google_news(
+            "Kenya music musician singer album song concert "
+            "collaboration"
+        )
+    ),
+    "African Music": (
+        "Africa",
+        google_news(
+            "Africa music musician album song music video "
+            "concert award"
+        )
+    ),
+    "X Music Updates": (
         "International",
         google_news(
-            "international celebrity entertainment music "
-            "film fashion"
+            'site:x.com Uganda OR Africa OR global music '
+            'musician singer album song concert'
         )
     ),
-    "BBC Entertainment": (
-        "International",
-        "https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml"
-    ),
     "Billboard": (
-        "Music",
+        "International",
         "https://www.billboard.com/feed/"
     ),
     "Rolling Stone": (
-        "Music",
+        "International",
         "https://www.rollingstone.com/music/music-news/feed/"
     ),
-    "Variety": (
-        "Film & TV",
-        "https://variety.com/feed/"
-    ),
-    "The Guardian Culture": (
+    "Pitchfork": (
         "International",
-        "https://www.theguardian.com/us/culture/rss"
+        "https://pitchfork.com/feed/feed-news/rss"
     ),
-    "Vogue": (
-        "Fashion",
-        "https://www.vogue.com/feed/rss"
+    "Music Business Worldwide": (
+        "International",
+        "https://www.musicbusinessworldwide.com/feed/"
     ),
-    "Fashionista": (
-        "Fashion",
-        "https://fashionista.com/.rss/full"
+    "The Guardian Music": (
+        "International",
+        "https://www.theguardian.com/music/rss"
+    ),
+    "BBC Music": (
+        "International",
+        "https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml"
     ),
 }
 
@@ -118,6 +158,40 @@ SOURCES = {
 # ==========================================
 # DATABASE / DUPLICATE PROTECTION
 # ==========================================
+
+TRACKING_PARAMETERS = {
+    "at_campaign", "at_content", "at_custom1", "at_custom2",
+    "at_custom3", "at_custom4", "at_custom5", "at_medium",
+    "fbclid", "gclid", "mc_cid", "mc_eid", "oc", "ref", "source",
+    "utm_campaign", "utm_content", "utm_medium", "utm_source",
+    "utm_term",
+}
+
+
+def normalize_story_url(url):
+    normalized = urllib.parse.urlsplit(str(url or "").strip())
+
+    if normalized.scheme.lower() not in ("http", "https"):
+        return ""
+
+    query = urllib.parse.parse_qsl(
+        normalized.query, keep_blank_values=False
+    )
+    clean_query = [
+        (key, value)
+        for key, value in query
+        if key.lower() not in TRACKING_PARAMETERS
+    ]
+    path = normalized.path.rstrip("/") or "/"
+
+    return urllib.parse.urlunsplit((
+        normalized.scheme.lower(),
+        normalized.netloc.lower(),
+        path,
+        urllib.parse.urlencode(clean_query),
+        ""
+    ))
+
 
 def setup_database():
     db = sqlite3.connect(DATABASE)
@@ -146,11 +220,31 @@ def setup_database():
         )
     """)
 
+    for (old_link,) in db.execute(
+        "SELECT link FROM published"
+    ).fetchall():
+        normalized_link = normalize_story_url(old_link)
+
+        if normalized_link and normalized_link != old_link:
+            db.execute(
+                "INSERT OR IGNORE INTO published(link) VALUES (?)",
+                (normalized_link,)
+            )
+            db.execute(
+                "DELETE FROM published WHERE link = ?",
+                (old_link,)
+            )
+
     db.commit()
     return db
 
 
 def already_published(db, link):
+    link = normalize_story_url(link)
+
+    if not link:
+        return False
+
     result = db.execute(
         "SELECT link FROM published WHERE link = ?",
         (link,)
@@ -160,6 +254,11 @@ def already_published(db, link):
 
 
 def remember_story(db, link):
+    link = normalize_story_url(link)
+
+    if not link:
+        return
+
     db.execute(
         "INSERT OR IGNORE INTO published(link) VALUES (?)",
         (link,)
@@ -219,6 +318,11 @@ def event_exists(db, title):
 
 
 def remember_event(db, title, link):
+    link = normalize_story_url(link)
+
+    if not link:
+        return
+
     db.execute(
         """
         INSERT OR IGNORE INTO event_history(
@@ -699,14 +803,24 @@ def load_watermark():
         ) from error
 
 
-def prepare_story_image(photo, article_link):
+def prepare_story_image(photo, article_link, metrics=None):
     if not photo:
         return None
 
     try:
         image_data, _ = download_image(photo, article_link)
-        return brand_photo(image_data, load_watermark())
+        if metrics is not None:
+            metrics["photographs_retrieved"] += 1
+
+        prepared = brand_photo(image_data, load_watermark())
+
+        if metrics is not None:
+            metrics["photographs_watermarked"] += 1
+
+        return prepared
     except Exception as error:
+        if metrics is not None:
+            metrics["image_errors"] += 1
         print(
             "Photograph could not be branded:",
             safe_error(error)
@@ -799,17 +913,14 @@ def make_summary(title, source, feed_summary, article_text=""):
     return summary
 
 
-ENTERTAINMENT_TERMS = (
-    "actor", "actress", "celebrity", "singer", "musician",
-    "rapper", "band", "album", "song", "single", "music",
-    "movie", "film", "television", "tv", "series", "premiere",
-    "release", "concert", "tour", "festival", "award",
-    "fashion", "designer", "runway", "red carpet", "outfit",
-    "style", "beauty", "makeup", "influencer", "gossip",
-    "wedding", "engagement", "relationship", "dating",
-    "marriage", "divorce", "couple", "pop culture",
-    "entertainment", "producer", "director", "superstar",
-    "fashion week", "lifestyle", "social media personality"
+MUSIC_TERMS = (
+    "afrobeats", "afropop", "amapiano", "bongo flava",
+    "music", "musician", "singer", "rapper", "band", "dj",
+    "album", "ep", "song", "single", "record label", "recording",
+    "music video", "concert", "tour", "music festival",
+    "music chart", "chart-topping", "music award", "collaboration",
+    "producer", "streaming", "spotify", "apple music", "billboard",
+    "grammy", "mtv award", "music industry", "music release"
 )
 
 UNRELATED_TERMS = (
@@ -831,14 +942,18 @@ RUMOR_TERMS = (
 
 def is_entertainment_story(title, summary=""):
     text = (clean_text(title) + " " + clean_text(summary)).lower()
-    entertainment_match = any(
-        term in text for term in ENTERTAINMENT_TERMS
+    music_match = any(
+        term in text for term in MUSIC_TERMS
     )
     unrelated_match = any(
         term in text for term in UNRELATED_TERMS
     )
 
-    return entertainment_match and not unrelated_match
+    return music_match and not unrelated_match
+
+
+def is_music_story(title, summary=""):
+    return is_entertainment_story(title, summary)
 
 
 def is_rumor_story(title, summary=""):
@@ -853,23 +968,32 @@ def classify_story(title, summary):
         "breaking", "just in", "developing", "urgent",
         "emergency alert", "live update"
     )):
-        return "BREAKING ENTERTAINMENT NEWS"
+        return "BREAKING MUSIC NEWS"
 
     if any(word in text for word in (
-        "fashion", "designer", "runway", "red carpet",
-        "outfit", "style", "beauty", "makeup", "fashion week"
+        "album", "ep", "song", "single", "music video",
+        "new release", "releases", "released", "debut"
     )):
-        return "FASHION UPDATE"
+        return "MUSIC RELEASE"
 
     if any(word in text for word in (
-        "actor", "actress", "celebrity", "singer", "musician",
-        "rapper", "band", "star", "superstar", "influencer",
-        "social media personality", "wedding", "engagement",
-        "relationship", "dating", "marriage", "divorce"
+        "concert", "tour", "festival", "performance", "stage",
+        "live show"
     )):
-        return "CELEBRITY NEWS"
+        return "MUSIC EVENT"
 
-    return "ENTERTAINMENT UPDATE"
+    if any(word in text for word in (
+        "award", "chart", "record", "achievement", "milestone"
+    )):
+        return "MUSIC ACHIEVEMENT"
+
+    if any(word in text for word in (
+        "record label", "music industry", "streaming",
+        "copyright", "royalty", "distribution"
+    )):
+        return "MUSIC INDUSTRY"
+
+    return "MUSIC UPDATE"
 
 
 # ==========================================
@@ -955,11 +1079,13 @@ def telegram_request(method, data, files=None):
         )
     except urllib.error.URLError:
         raise Exception("Telegram network request failed.")
-    except Exception:
+    except Exception as error:
         raise Exception(
-            "Telegram request failed. Check bot token, "
-            "internet connection and channel permissions."
-        )
+            "Telegram request failed: "
+            + safe_error(error)
+            + ". Check bot token, internet connection "
+            "and channel permissions."
+        ) from error
 
 
 # ==========================================
@@ -967,27 +1093,39 @@ def telegram_request(method, data, files=None):
 # ==========================================
 
 def make_importance(story_type):
-    if story_type == "BREAKING ENTERTAINMENT NEWS":
+    if story_type == "BREAKING MUSIC NEWS":
         return (
-            "This confirmed development could immediately change "
-            "the entertainment story and deserves close attention."
+            "This confirmed music development could immediately "
+            "change the artist or industry story and deserves close attention."
         )
 
-    if story_type == "CELEBRITY NEWS":
+    if story_type == "MUSIC RELEASE":
         return (
-            "This update adds a verified development to a public "
-            "figure's career, public life or personal announcement."
+            "This verified release adds a new work to the artist's "
+            "catalog and gives listeners a current music update."
         )
 
-    if story_type == "FASHION UPDATE":
+    if story_type == "MUSIC EVENT":
         return (
-            "This update highlights a notable look or fashion "
-            "development with relevance to current style and pop culture."
+            "This confirmed event gives fans key information about "
+            "a live performance, tour or music festival."
+        )
+
+    if story_type == "MUSIC ACHIEVEMENT":
+        return (
+            "This confirmed achievement marks a measurable music "
+            "chart, award or career milestone."
+        )
+
+    if story_type == "MUSIC INDUSTRY":
+        return (
+            "This development affects music business, distribution, "
+            "rights or the wider international music industry."
         )
 
     return (
         "This update adds a confirmed development to current "
-        "entertainment, music, film or television coverage."
+        "musician, artist and music-industry coverage."
     )
 
 
@@ -997,7 +1135,7 @@ def make_message(
     source,
     summary,
     link,
-    story_type="ENTERTAINMENT UPDATE"
+    story_type="MUSIC UPDATE"
 ):
     date = datetime.now(timezone.utc).strftime(
         "%d %b %Y · %H:%M UTC"
@@ -1051,7 +1189,8 @@ def send_story(
     summary,
     link,
     photo,
-    story_type="ENTERTAINMENT UPDATE"
+    story_type="MUSIC UPDATE",
+    metrics=None
 ):
     message = make_message(
         category,
@@ -1065,14 +1204,14 @@ def send_story(
     if photo and len(message) <= 1024:
         try:
             prepared_image = prepare_story_image(
-                photo, link
+                photo, link, metrics
             )
 
             if prepared_image:
                 image_data, detected_format = prepared_image
                 filename = "entertainment-pulse-photo." + detected_format
 
-                telegram_request(
+                response = telegram_request(
                     "sendPhoto",
                     {
                         "chat_id": CHANNEL,
@@ -1084,10 +1223,19 @@ def send_story(
                     }
                 )
 
+                if metrics is not None:
+                    metrics["telegram_success"] += 1
+                    metrics["telegram_response_status"] = "ok"
+                    metrics["images_attached"] += 1
+                    metrics["source_photographs"] += 1
                 print("Published with photo:", title)
                 return True
 
         except Exception as error:
+            if metrics is not None:
+                metrics["telegram_response_status"] = (
+                    "photo upload failed"
+                )
             print(
                 "Photo could not be sent:",
                 safe_error(error),
@@ -1096,7 +1244,7 @@ def send_story(
 
     try:
         logo_data = load_logo()
-        telegram_request(
+        response = telegram_request(
             "sendPhoto",
             {
                 "chat_id": CHANNEL,
@@ -1110,9 +1258,18 @@ def send_story(
                 )
             }
         )
+        if metrics is not None:
+            metrics["telegram_success"] += 1
+            metrics["telegram_response_status"] = "ok"
+            metrics["images_attached"] += 1
+            metrics["fallback_images"] += 1
         print("Published with official logo:", title)
         return True
     except Exception as error:
+        if metrics is not None:
+            metrics["telegram_response_status"] = (
+                "fallback image upload failed"
+            )
         print(
             "Logo fallback could not be sent:",
             safe_error(error),
@@ -1120,17 +1277,23 @@ def send_story(
         )
 
     try:
-        telegram_request("sendMessage", {
+        response = telegram_request("sendMessage", {
             "chat_id": CHANNEL,
             "text": message,
             "parse_mode": "HTML",
             "disable_web_page_preview": False
         })
 
+        if metrics is not None:
+            metrics["telegram_success"] += 1
+            metrics["telegram_response_status"] = "ok"
         print("Published:", title)
         return True
 
     except Exception as error:
+        if metrics is not None:
+            metrics["telegram_failed"] += 1
+            metrics["telegram_response_status"] = "text send failed"
         print(
             "Telegram publishing failed:",
             safe_error(error)
@@ -1269,41 +1432,113 @@ def merge_candidates(candidates):
     return story
 
 
-def collect_entertainment(db):
+def new_metrics():
+    return {
+        "run_start": datetime.now(timezone.utc).isoformat(),
+        "run_completion": "",
+        "run_succeeded": False,
+        "run_failed": False,
+        "next_scheduled_configured": (
+            os.getenv(
+                "ENTERTAINMENT_PULSE_SCHEDULE_CONFIGURED", ""
+            ).lower() == "true"
+        ),
+        "source_count": len(SOURCES),
+        "sources_success": [],
+        "sources_failed": [],
+        "new_stories_discovered": 0,
+        "stories_reviewed": 0,
+        "duplicates_skipped": 0,
+        "irrelevant_rejected": 0,
+        "stories_approved": 0,
+        "telegram_success": 0,
+        "telegram_failed": 0,
+        "telegram_response_status": "not needed",
+        "images_attached": 0,
+        "source_photographs": 0,
+        "photographs_retrieved": 0,
+        "photographs_watermarked": 0,
+        "fallback_images": 0,
+        "image_errors": 0,
+    }
+
+
+def fetch_feed(feed_url, feed_name):
+    last_error = "unknown feed error"
+
+    for attempt in range(2):
+        try:
+            feed = feedparser.parse(feed_url)
+            bozo = getattr(feed, "bozo", False)
+
+            if feed.entries or not bozo:
+                return feed
+
+            last_error = safe_error(
+                getattr(feed, "bozo_exception", Exception(last_error))
+            )
+        except Exception as error:
+            last_error = safe_error(error)
+
+        if attempt == 0:
+            time.sleep(1)
+
+    raise RuntimeError(
+        feed_name + " feed failed: " + last_error
+    )
+
+
+def collect_entertainment(db, metrics=None):
     new_stories = []
     candidates = []
+
+    if metrics is None:
+        metrics = new_metrics()
+
+    metrics["source_count"] = len(SOURCES)
 
     for feed_name, details in SOURCES.items():
         category, feed_url = details
 
         try:
-            feed = feedparser.parse(feed_url)
+            feed = fetch_feed(feed_url, feed_name)
+            metrics["sources_success"].append(feed_name)
 
             if not feed.entries:
                 print("No stories available:", feed_name)
                 continue
 
             for entry in feed.entries[:MAX_PER_FEED]:
+                metrics["stories_reviewed"] += 1
                 candidate = build_candidate(
                     entry, category, feed_name
                 )
 
                 if candidate is None:
+                    metrics["irrelevant_rejected"] += 1
                     continue
 
                 if already_published(db, candidate["link"]):
+                    metrics["duplicates_skipped"] += 1
                     continue
 
                 if event_exists(db, candidate["title"]):
+                    metrics["duplicates_skipped"] += 1
                     continue
 
                 candidates.append(candidate)
 
-        except Exception:
-            print("Source temporarily unavailable:", feed_name)
+        except Exception as error:
+            metrics["sources_failed"].append(feed_name)
+            print(
+                "Source temporarily unavailable:",
+                feed_name,
+                safe_error(error)
+            )
 
     for group in group_candidates(candidates):
         story = merge_candidates(group)
+        metrics["stories_approved"] += 1
 
         success = send_story(
             story["category"],
@@ -1312,7 +1547,8 @@ def collect_entertainment(db):
             story["summary"],
             story["link"],
             story["photo"],
-            story["story_type"]
+            story["story_type"],
+            metrics
         )
 
         if success:
@@ -1324,6 +1560,7 @@ def collect_entertainment(db):
             )
             new_stories.append(story)
 
+    metrics["new_stories_discovered"] = len(new_stories)
     return new_stories
 
 
@@ -1331,19 +1568,139 @@ def collect_entertainment(db):
 # MAIN AUTOMATIC ENTERTAINMENT SYSTEM
 # ==========================================
 
+def print_report(metrics):
+    print("RUN STATUS")
+    print("Run start time:", metrics["run_start"])
+    print("Run completion time:", metrics["run_completion"])
+    print(
+        "Execution succeeded:",
+        "yes" if metrics["run_succeeded"] else "no"
+    )
+    print(
+        "Execution failed:",
+        "yes" if metrics["run_failed"] else "no"
+    )
+    print(
+        "Next scheduled workflow configured:",
+        "yes" if metrics["next_scheduled_configured"] else "no"
+    )
+
+    print("SOURCE MONITORING")
+    print("Music sources checked:", metrics["source_count"])
+    print(
+        "Sources successfully accessed:",
+        ", ".join(metrics["sources_success"]) or "none"
+    )
+    print(
+        "Sources failed:",
+        ", ".join(metrics["sources_failed"]) or "none"
+    )
+    print(
+        "New stories discovered:",
+        metrics["new_stories_discovered"]
+    )
+
+    print("STORY PROCESSING")
+    print("Stories reviewed:", metrics["stories_reviewed"])
+    print("Duplicates skipped:", metrics["duplicates_skipped"])
+    print("Irrelevant stories rejected:", metrics["irrelevant_rejected"])
+    print("Stories approved:", metrics["stories_approved"])
+
+    print("TELEGRAM PUBLISHING")
+    print("Stories successfully published:", metrics["telegram_success"])
+    print("Failed publications:", metrics["telegram_failed"])
+    print(
+        "Telegram response status:",
+        metrics["telegram_response_status"]
+    )
+    print("Images successfully attached:", metrics["images_attached"])
+
+    print("IMAGE PROCESSING")
+    print(
+        "Photographs retrieved:",
+        metrics["photographs_retrieved"]
+    )
+    print(
+        "Photographs successfully watermarked:",
+        metrics["photographs_watermarked"]
+    )
+    print("Fallback images used:", metrics["fallback_images"])
+    print("Image-processing errors:", metrics["image_errors"])
+
+    if metrics["run_succeeded"] and not metrics["new_stories_discovered"]:
+        print(
+            "ENTERTAINMENT PULSE: RUN SUCCESSFUL. No new qualifying "
+            "music updates found. No Telegram post was necessary. "
+            "Duplicate history preserved. Waiting for the next "
+            "scheduled check."
+        )
+    elif metrics["run_succeeded"] and metrics["new_stories_discovered"]:
+        print(
+            "ENTERTAINMENT PULSE: New music story published successfully. "
+            "Image attached and watermark applied where available. "
+            "Publishing history updated."
+        )
+    else:
+        print(
+            "ENTERTAINMENT PULSE: RUN FAILED. The exact failing step "
+            "is shown above. The system will retry temporary failures "
+            "on the next scheduled check."
+        )
+
+
 def main():
+    metrics = new_metrics()
+
     if not BOT_TOKEN:
+        metrics["run_failed"] = True
+        metrics["run_completion"] = datetime.now(
+            timezone.utc
+        ).isoformat()
         print("ERROR: Telegram bot token is missing.")
-        return
+        print_report(metrics)
+        return 1
 
-    db = setup_database()
+    db = None
 
-    print("ENTERTAINMENT PULSE scheduled run started.")
+    try:
+        db = setup_database()
+        print("ENTERTAINMENT PULSE scheduled run started.")
+        collect_entertainment(db, metrics)
 
-    collect_entertainment(db)
+        if metrics["telegram_failed"]:
+            metrics["run_failed"] = True
+            print(
+                "ENTERTAINMENT PULSE: failing step: "
+                "Telegram text publication failed."
+            )
+        elif (
+            metrics["source_count"]
+            and len(metrics["sources_failed"]) == metrics["source_count"]
+        ):
+            metrics["run_failed"] = True
+            print(
+                "ENTERTAINMENT PULSE: failing step: "
+                "all music sources failed."
+            )
+        else:
+            metrics["run_succeeded"] = True
+    except Exception as error:
+        metrics["run_failed"] = True
+        print(
+            "ENTERTAINMENT PULSE: failing step:",
+            safe_error(error)
+        )
+    finally:
+        if db is not None:
+            db.close()
 
-    print("ENTERTAINMENT PULSE scheduled run completed.")
+        metrics["run_completion"] = datetime.now(
+            timezone.utc
+        ).isoformat()
+        print_report(metrics)
+
+    return 0 if metrics["run_succeeded"] else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
