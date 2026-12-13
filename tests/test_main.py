@@ -252,6 +252,19 @@ class EntertainmentPulseTests(unittest.TestCase):
         self.assertEqual(calls[0][0], "sendPhoto")
         self.assertIn("Read more", calls[0][1]["caption"])
 
+    def test_channel_title_update_uses_entertainment_pulse(self):
+        calls = []
+
+        def fake_request(method, data, files=None):
+            calls.append((method, data, files))
+            return {"ok": True}
+
+        with patch.object(main, "telegram_request", fake_request):
+            main.ensure_channel_title()
+
+        self.assertEqual(calls[0][0], "setChatTitle")
+        self.assertEqual(calls[0][1]["title"], "ENTERTAINMENT PULSE")
+
     def test_collect_entertainment_publishes_individual_stories(self):
         entries = [
             SimpleNamespace(

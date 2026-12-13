@@ -24,7 +24,7 @@ BOT_TOKEN = "".join(
     os.getenv("TELEGRAM_BOT_TOKEN", "").split()
 )
 
-CHANNEL = os.getenv("TELEGRAM_CHANNEL") or "@entertainment_pulse"
+CHANNEL = os.getenv("TELEGRAM_CHANNEL") or "@news_network_ug"
 
 CHECK_EVERY = 300
 MAX_PER_FEED = 1
@@ -1072,10 +1072,18 @@ def telegram_request(method, data, files=None):
         return result
 
     except urllib.error.HTTPError as error:
+        detail = ""
+
+        try:
+            payload = json.loads(error.read().decode("utf-8"))
+            detail = str(payload.get("description", "")).strip()
+        except Exception:
+            detail = ""
+
         raise Exception(
             "Telegram API HTTP "
             + str(error.code)
-            + "."
+            + (": " + detail if detail else ".")
         )
     except urllib.error.URLError:
         raise Exception("Telegram network request failed.")
@@ -1299,6 +1307,20 @@ def send_story(
             safe_error(error)
         )
         return False
+
+
+def ensure_channel_title():
+    try:
+        telegram_request("setChatTitle", {
+            "chat_id": CHANNEL,
+            "title": "ENTERTAINMENT PULSE"
+        })
+        print("Telegram channel title updated to ENTERTAINMENT PULSE.")
+    except Exception as error:
+        print(
+            "Telegram channel title update was skipped:",
+            safe_error(error)
+        )
 
 
 # ==========================================
@@ -1665,6 +1687,7 @@ def main():
     try:
         db = setup_database()
         print("ENTERTAINMENT PULSE scheduled run started.")
+        ensure_channel_title()
         collect_entertainment(db, metrics)
 
         if metrics["telegram_failed"]:
