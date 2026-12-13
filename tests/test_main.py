@@ -317,6 +317,8 @@ class EntertainmentPulseTests(unittest.TestCase):
             content = workflow.read()
 
         self.assertIn('cron: "*/5 * * * *"', content)
+        self.assertIn("paths:", content)
+        self.assertIn(".github/workflows/news-network.yml", content)
         self.assertNotIn("bulletin_state", content)
         self.assertIn("TELEGRAM_BOT_TOKEN", content)
 

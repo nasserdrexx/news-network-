@@ -1,6 +1,11 @@
 name: Entertainment Pulse Automation
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/news-network.yml
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
