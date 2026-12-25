@@ -83,6 +83,64 @@ Set `TELEGRAM_BOT_TOKEN` in GitHub repository secrets or the local
 environment. `TELEGRAM_CHANNEL` is optional; when omitted, the
 `@entertainment_pulse` target is used. Never commit the bot token.
 
+## X publishing
+
+X publishing is enabled. The official integration and separate post format
+remain in the project, and `X_PUBLISHING_ENABLED` is set to `true` in GitHub
+Actions. GitHub Actions makes X API requests only when the X OAuth credentials
+are configured.
+
+When explicitly enabled, configure these X OAuth 2.0 secrets:
+
+- `X_CLIENT_ID`
+- `X_CLIENT_SECRET`
+- `X_OAUTH2_REFRESH_TOKEN`
+
+Register this exact callback/redirect URI in X Developer Console:
+
+`http://127.0.0.1:8765/callback`
+
+The project website URL is:
+
+`https://github.com/nasserdrexx/news-network-`
+
+Run the one-time local authorization with:
+
+```bash
+X_CLIENT_ID=... X_CLIENT_SECRET=... python main.py --x-authorize
+```
+
+The authorization grants `tweet.read tweet.write users.read media
+offline.access`, stores no credentials in the repository, and prints the
+refresh token to copy into the `X_OAUTH2_REFRESH_TOKEN` GitHub Secret.
+GitHub Actions refreshes the short-lived access token on each run. Keep the
+`X_PUBLISHING_ENABLED` setting enabled after the authorization callback has
+succeeded and the refresh secret is configured in GitHub Actions.
+
+X may rotate refresh tokens when they are exchanged. If X returns a new
+refresh token, replace the `X_OAUTH2_REFRESH_TOKEN` GitHub Secret with that
+new value. Never commit or print the value in source code or workflow files.
+
+X post
+text is limited to
+280 characters, source names and links are omitted, and a story is posted
+only when a relevant, downloadable photograph can be attached and branded.
+Publishing failures are isolated: an X failure does not stop Telegram, and
+a Telegram failure does not stop X.
+
+Official X API access for this use currently uses a pay-per-use model.
+Create-post requests are listed at USD 0.015 each, while URL-containing
+posts and some other operations can have different charges. Rates may change.
+No subscription, paid credit purchase or add-on is activated by this
+project. The repository cannot discover or activate paid X services.
+
+The official X documentation does not provide a free write/post API tier.
+The free credit options require saving a payment card or enabling
+auto-recharge and therefore are not appropriate or allowed to activate
+without approval. Available alternatives are to keep X paused and post
+manually through X's official website or app, or to export approved stories
+for a later account-authorized workflow.
+
 ## Operational reporting
 
 Every scheduled execution prints:

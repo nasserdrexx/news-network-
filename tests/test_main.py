@@ -2,6 +2,7 @@ import io
 import sqlite3
 import tempfile
 import unittest
+import urllib.parse
 from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -336,6 +337,121 @@ class EntertainmentPulseTests(unittest.TestCase):
         self.assertFalse(hasattr(main, "send_bulletin"))
         self.assertFalse(hasattr(main, "BULLETIN_EVERY"))
 
+    def test_x_post_format_has_no_source_links_dates_or_calls_to_action(self):
+        post = main.make_x_post(
+            "Ugandan singer releases a new album",
+            "The artist confirmed the release and twelve tracks.",
+        )
+        self.assertLessEqual(len(post), 280)
+        self.assertIn("\n\n", post)
+        self.assertNotIn("https://", post)
+        self.assertNotIn("Source:", post)
+        self.assertNotIn("Read more", post)
+        self.assertNotIn("Via", post)
+
+    def test_x_duplicate_history_is_separate(self):
+        main.remember_x_story(
+            self.database,
+            "https://example.com/x/story",
+            "Singer shares a new album",
+        )
+        self.assertTrue(main.already_published_on_x(
+            self.database, "https://example.com/x/story"
+        ))
+        self.assertTrue(main.x_event_exists(
+            self.database, "Singer shares a new album"
+        ))
+
+    def test_x_publishing_is_disabled_by_default(self):
+        with patch.object(main, "X_PUBLISHING_ENABLED", False):
+            with patch.object(
+                main, "x_credentials_configured", return_value=True
+            ):
+                with patch.object(main, "x_create_post") as create_post:
+                    success = main.send_x_story(
+                        "Singer shares a new album",
+                        "The artist confirmed the release.",
+                        "https://example.com/photo.jpg",
+                        "https://example.com/article",
+                    )
+
+        self.assertFalse(success)
+        create_post.assert_not_called()
+
+    def test_pkce_challenge_is_deterministic(self):
+        verifier = (
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            "0123456789-._~"
+        )
+        challenge = main.pkce_challenge(verifier)
+        self.assertRegex(
+            challenge,
+            r"^[A-Za-z0-9_-]+$",
+        )
+        self.assertEqual(
+            challenge,
+            main.pkce_challenge(verifier),
+        )
+
+    def test_oauth2_callback_uses_fixed_loopback_uri(self):
+        self.assertEqual(
+            main.X_OAUTH2_REDIRECT_URI,
+            "http://127.0.0.1:8765/callback",
+        )
+        self.assertEqual(
+            main.X_OAUTH2_SCOPES,
+            "tweet.read tweet.write users.read media offline.access",
+        )
+
+    def test_authorization_url_has_pkce_params_and_scopes(self):
+        with patch.object(main, "X_CLIENT_ID", "client-id"):
+            authorization_url = main.x_authorization_url(
+                "state-value",
+                "challenge-value",
+            )
+
+        parsed = urllib.parse.urlsplit(authorization_url)
+        params = urllib.parse.parse_qs(parsed.query)
+        self.assertEqual(
+            parsed.scheme + "://" + parsed.netloc + parsed.path,
+            "https://x.com/i/oauth2/authorize",
+        )
+        self.assertEqual(params["response_type"], ["code"])
+        self.assertEqual(params["client_id"], ["client-id"])
+        self.assertEqual(
+            params["redirect_uri"],
+            ["http://127.0.0.1:8765/callback"],
+        )
+        self.assertEqual(params["scope"], [main.X_OAUTH2_SCOPES])
+        self.assertEqual(params["state"], ["state-value"])
+        self.assertEqual(params["code_challenge"], ["challenge-value"])
+        self.assertEqual(params["code_challenge_method"], ["S256"])
+
+    def test_refresh_access_token_uses_refresh_secret(self):
+        with patch.object(main, "X_OAUTH2_ACCESS_TOKEN", ""):
+            with patch.object(main, "X_CLIENT_ID", "client"):
+                with patch.object(main, "X_CLIENT_SECRET", "secret"):
+                    with patch.object(
+                        main,
+                        "X_OAUTH2_REFRESH_TOKEN",
+                        "refresh",
+                    ):
+                        with patch.object(
+                            main,
+                            "oauth2_token_request",
+                            return_value={
+                                "access_token": "access",
+                                "refresh_token": "refresh-new",
+                            },
+                        ) as token_request:
+                            access_token = main.x_refresh_access_token()
+
+        self.assertEqual(access_token, "access")
+        token_request.assert_called_once_with({
+            "grant_type": "refresh_token",
+            "refresh_token": "refresh",
+        })
+
     def test_workflow_runs_every_five_minutes(self):
         with open(".github/workflows/entertainment-pulse.yml") as workflow:
             content = workflow.read()
@@ -345,6 +461,10 @@ class EntertainmentPulseTests(unittest.TestCase):
         self.assertIn(".github/workflows/entertainment-pulse.yml", content)
         self.assertNotIn("bulletin_state", content)
         self.assertIn("TELEGRAM_BOT_TOKEN", content)
+        self.assertIn("X_CLIENT_ID", content)
+        self.assertIn("X_CLIENT_SECRET", content)
+        self.assertIn("X_OAUTH2_REFRESH_TOKEN", content)
+        self.assertIn('X_PUBLISHING_ENABLED: "true"', content)
 
     def test_sources_are_music_only(self):
         self.assertGreaterEqual(len(main.SOURCES), 10)
