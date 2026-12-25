@@ -295,23 +295,24 @@ class EntertainmentPulseTests(unittest.TestCase):
             }
 
         sent = []
-        with patch.object(main, "MAX_PER_FEED", 2):
-            with patch.object(main, "SOURCES", {
+        with patch.object(main, "BOT_TOKEN", "test-token"):
+            with patch.object(main, "MAX_PER_FEED", 2):
+                with patch.object(main, "SOURCES", {
                 "A": ("Uganda", "https://example.com/feed-a")
-            }):
-                with patch.object(main.feedparser, "parse", fake_parse):
-                    with patch.object(
-                        main, "build_candidate", fake_candidate
-                    ):
+                }):
+                    with patch.object(main.feedparser, "parse", fake_parse):
                         with patch.object(
-                            main,
-                            "send_story",
-                            side_effect=lambda *args:
-                                sent.append(args) or True
+                            main, "build_candidate", fake_candidate
                         ):
-                            stories = main.collect_entertainment(
-                                self.database
-                            )
+                            with patch.object(
+                                main,
+                                "send_story",
+                                side_effect=lambda *args:
+                                    sent.append(args) or True
+                            ):
+                                stories = main.collect_entertainment(
+                                    self.database
+                                )
 
         self.assertEqual(len(stories), 2)
         self.assertEqual(len(sent), 2)
@@ -530,20 +531,21 @@ class EntertainmentPulseTests(unittest.TestCase):
                 "story_type": "MUSIC RELEASE",
             }
 
-        with patch.object(main, "SOURCES", {
-            "Broken": ("Uganda", "https://example.com/broken"),
-            "Working": ("Uganda", "https://example.com/working"),
-        }):
-            with patch.object(main, "fetch_feed", fake_fetch):
-                with patch.object(
-                    main, "build_candidate", fake_candidate
-                ):
+        with patch.object(main, "BOT_TOKEN", "test-token"):
+            with patch.object(main, "SOURCES", {
+                "Broken": ("Uganda", "https://example.com/broken"),
+                "Working": ("Uganda", "https://example.com/working"),
+            }):
+                with patch.object(main, "fetch_feed", fake_fetch):
                     with patch.object(
-                        main, "send_story", return_value=True
+                        main, "build_candidate", fake_candidate
                     ):
-                        stories = main.collect_entertainment(
-                            self.database, metrics
-                        )
+                        with patch.object(
+                            main, "send_story", return_value=True
+                        ):
+                            stories = main.collect_entertainment(
+                                self.database, metrics
+                            )
 
         self.assertEqual(len(stories), 1)
         self.assertEqual(metrics["sources_failed"], ["Broken"])
