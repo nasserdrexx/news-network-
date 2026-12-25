@@ -8,6 +8,11 @@ import html
 import hashlib
 import io
 import sys
+import base64
+import secrets
+import webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -38,6 +43,17 @@ WATERMARK_PATH = os.path.join(
     "assets", "entertainment-pulse-watermark.png"
 )
 MAX_TELEGRAM_PHOTO_CAPTION = 1024
+X_POST_MAX_LENGTH = 280
+
+X_CLIENT_ID = "".join(os.getenv("X_CLIENT_ID", "").split())
+X_CLIENT_SECRET = "".join(os.getenv("X_CLIENT_SECRET", "").split())
+X_OAUTH2_REFRESH_TOKEN = "".join(
+    os.getenv("X_OAUTH2_REFRESH_TOKEN", "").split()
+)
+X_PUBLISHING_ENABLED = os.getenv(
+    "X_PUBLISHING_ENABLED", ""
+).strip().lower() in ("1", "true", "yes", "on")
+X_OAUTH2_REDIRECT_URI = "http://127.0.0.1:8765/callback"
 
 PUBLIC_CATEGORIES = (
     "Uganda",
@@ -203,6 +219,21 @@ def setup_database():
     """)
 
     db.execute("""
+        CREATE TABLE IF NOT EXISTS x_published (
+            link TEXT PRIMARY KEY
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS x_event_history (
+            event_key TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            link TEXT NOT NULL,
+            published_at INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
         CREATE TABLE IF NOT EXISTS event_history (
             event_key TEXT PRIMARY KEY,
             title TEXT NOT NULL,
@@ -235,6 +266,21 @@ def setup_database():
                 (old_link,)
             )
 
+    for (old_link,) in db.execute(
+        "SELECT link FROM x_published"
+    ).fetchall():
+        normalized_link = normalize_story_url(old_link)
+
+        if normalized_link and normalized_link != old_link:
+            db.execute(
+                "INSERT OR IGNORE INTO x_published(link) VALUES (?)",
+                (normalized_link,)
+            )
+            db.execute(
+                "DELETE FROM x_published WHERE link = ?",
+                (old_link,)
+            )
+
     db.commit()
     return db
 
@@ -264,6 +310,57 @@ def remember_story(db, link):
         (link,)
     )
     db.commit()
+
+
+def already_published_on_x(db, link):
+    link = normalize_story_url(link)
+
+    if not link:
+        return False
+
+    result = db.execute(
+        "SELECT link FROM x_published WHERE link = ?", (link,)
+    ).fetchone()
+    return result is not None
+
+
+def remember_x_story(db, link, title):
+    link = normalize_story_url(link)
+
+    if not link:
+        return
+
+    db.execute(
+        "INSERT OR IGNORE INTO x_published(link) VALUES (?)",
+        (link,)
+    )
+    db.execute(
+        """
+        INSERT OR IGNORE INTO x_event_history(
+            event_key, title, link, published_at
+        ) VALUES (?, ?, ?, ?)
+        """,
+        (event_key(title), title, link, int(time.time()))
+    )
+    db.commit()
+
+
+def x_event_exists(db, title):
+    key = event_key(title)
+
+    if db.execute(
+        "SELECT event_key FROM x_event_history WHERE event_key = ?",
+        (key,)
+    ).fetchone():
+        return True
+
+    for (stored_title,) in db.execute(
+        "SELECT title FROM x_event_history"
+    ).fetchall():
+        if event_similarity(title, stored_title) >= 0.72:
+            return True
+
+    return False
 
 
 def event_key(title):
@@ -1097,6 +1194,361 @@ def telegram_request(method, data, files=None):
 
 
 # ==========================================
+# OFFICIAL X API CONNECTION
+# ==========================================
+
+def x_credentials_configured():
+    return bool(X_CLIENT_ID and X_OAUTH2_REFRESH_TOKEN)
+
+
+def x_publishing_enabled():
+    return X_PUBLISHING_ENABLED
+
+
+X_OAUTH2_SCOPES = (
+    "tweet.read tweet.write users.read media offline.access"
+)
+X_OAUTH2_ACCESS_TOKEN = ""
+X_OAUTH2_ACCESS_TOKEN_EXPIRES_AT = 0
+
+
+def pkce_verifier():
+    return secrets.token_urlsafe(64).rstrip("=")
+
+
+def pkce_challenge(verifier):
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def oauth2_token_request(form):
+    if not X_CLIENT_ID:
+        raise RuntimeError("X_CLIENT_ID is missing.")
+
+    form = dict(form)
+    form.setdefault("client_id", X_CLIENT_ID)
+    body = urllib.parse.urlencode(form).encode("utf-8")
+    headers = {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+    }
+
+    if X_CLIENT_SECRET:
+        basic = base64.b64encode(
+            (X_CLIENT_ID + ":" + X_CLIENT_SECRET).encode("utf-8")
+        ).decode("ascii")
+        headers["Authorization"] = "Basic " + basic
+
+    request = urllib.request.Request(
+        "https://api.x.com/2/oauth2/token",
+        data=body,
+        headers=headers,
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(
+            "X OAuth 2.0 token HTTP " + str(error.code) +
+            (": " + detail if detail else "")
+        )
+    except urllib.error.URLError:
+        raise RuntimeError("X OAuth 2.0 token network request failed.")
+
+    if not payload.get("access_token"):
+        raise RuntimeError("X OAuth 2.0 token response omitted access_token.")
+    return payload
+
+
+def x_refresh_access_token(force=False):
+    global X_OAUTH2_ACCESS_TOKEN
+    global X_OAUTH2_REFRESH_TOKEN
+    global X_OAUTH2_ACCESS_TOKEN_EXPIRES_AT
+
+    if (
+        X_OAUTH2_ACCESS_TOKEN
+        and not force
+        and time.time() < X_OAUTH2_ACCESS_TOKEN_EXPIRES_AT
+    ):
+        return X_OAUTH2_ACCESS_TOKEN
+
+    if not X_OAUTH2_REFRESH_TOKEN:
+        raise RuntimeError(
+            "X OAuth 2.0 refresh token is missing. Run --x-authorize."
+        )
+
+    payload = oauth2_token_request({
+        "grant_type": "refresh_token",
+        "refresh_token": X_OAUTH2_REFRESH_TOKEN,
+    })
+    X_OAUTH2_ACCESS_TOKEN = payload["access_token"]
+    try:
+        expires_in = int(payload.get("expires_in", 7200))
+    except (TypeError, ValueError):
+        expires_in = 7200
+    X_OAUTH2_ACCESS_TOKEN_EXPIRES_AT = time.time() + max(
+        expires_in - 60,
+        60,
+    )
+
+    if payload.get("refresh_token"):
+        X_OAUTH2_REFRESH_TOKEN = payload["refresh_token"]
+
+    return X_OAUTH2_ACCESS_TOKEN
+
+
+def x_authorization_header():
+    access_token = x_refresh_access_token()
+    return "Bearer " + access_token
+
+
+def x_api_request(method, url, body=None, headers=None):
+    def perform_request(force_refresh=False):
+        access_token = x_refresh_access_token(force=force_refresh)
+        request_headers = {
+            "Authorization": "Bearer " + access_token,
+            "Accept": "application/json",
+        }
+        if headers:
+            request_headers.update(headers)
+
+        request = urllib.request.Request(
+            url,
+            data=body,
+            headers=request_headers,
+            method=method,
+        )
+
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                raw = response.read()
+                return json.loads(raw.decode("utf-8")) if raw else {}
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                raise
+            detail = error.read().decode("utf-8", errors="ignore")
+            raise RuntimeError(
+                "X API HTTP " + str(error.code) +
+                (": " + detail if detail else "")
+            )
+        except urllib.error.URLError:
+            raise RuntimeError("X API network request failed.")
+
+    try:
+        return perform_request()
+    except urllib.error.HTTPError as error:
+        if error.code != 401:
+            raise RuntimeError(
+                "X API HTTP " + str(error.code)
+            )
+        try:
+            return perform_request(force_refresh=True)
+        except urllib.error.HTTPError as retry_error:
+            detail = retry_error.read().decode("utf-8", errors="ignore")
+            raise RuntimeError(
+                "X API HTTP " + str(retry_error.code) +
+                (": " + detail if detail else "")
+            )
+
+
+def x_media_upload(image_data, detected_format):
+    initialize_url = "https://api.x.com/2/media/upload/initialize"
+    initialized = x_api_request(
+        "POST",
+        initialize_url,
+        json.dumps({
+            "media_type": (
+                "image/jpeg" if detected_format == "jpg"
+                else "image/" + detected_format
+            ),
+            "total_bytes": len(image_data),
+            "media_category": "tweet_image",
+        }).encode("utf-8"),
+        {"Content-Type": "application/json"},
+    )
+    media_id = str(
+        initialized.get("data", {}).get("id")
+        or initialized.get("media_id")
+        or ""
+    )
+    if not media_id:
+        raise RuntimeError("X media initialization returned no media ID.")
+
+    append_url = (
+        "https://api.x.com/2/media/upload/"
+        + urllib.parse.quote(media_id, safe="")
+        + "/append"
+    )
+    body, boundary = encode_multipart(
+        {"segment_index": "0"},
+        {"media": (
+            "entertainment-pulse-photo." + detected_format,
+            image_data,
+        )}
+    )
+    x_api_request(
+        "POST",
+        append_url,
+        body,
+        {"Content-Type": "multipart/form-data; boundary=" + boundary},
+    )
+
+    finalize_url = (
+        "https://api.x.com/2/media/upload/"
+        + urllib.parse.quote(media_id, safe="")
+        + "/finalize"
+    )
+    x_api_request("POST", finalize_url)
+    return media_id
+
+
+def x_create_post(text, media_id):
+    url = "https://api.x.com/2/tweets"
+    payload = {
+        "text": text,
+        "media": {"media_ids": [media_id]},
+    }
+    return x_api_request(
+        "POST",
+        url,
+        json.dumps(payload).encode("utf-8"),
+        {"Content-Type": "application/json"},
+    )
+
+
+class XOAuthCallbackHandler(BaseHTTPRequestHandler):
+    callback_state = None
+    callback_code = None
+    callback_error = None
+
+    def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+
+        if parsed.path != "/callback":
+            self.send_error(404)
+            return
+
+        query = parse_qs(parsed.query)
+        state = (query.get("state") or [""])[0]
+        code = (query.get("code") or [""])[0]
+        error = (query.get("error") or [""])[0]
+
+        if error:
+            XOAuthCallbackHandler.callback_error = error
+            self.send_response(400)
+        elif state != XOAuthCallbackHandler.callback_state:
+            XOAuthCallbackHandler.callback_error = "state_mismatch"
+            self.send_response(400)
+        elif not code:
+            XOAuthCallbackHandler.callback_error = "missing_code"
+            self.send_response(400)
+        else:
+            XOAuthCallbackHandler.callback_code = code
+            self.send_response(200)
+
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        if XOAuthCallbackHandler.callback_error:
+            self.wfile.write(
+                b"Authorization failed. You may close this window."
+            )
+        else:
+            self.wfile.write(
+                b"Authorization received. You may close this window."
+            )
+
+    def log_message(self, format_string, *args):
+        return
+
+
+def x_authorization_url(state, challenge):
+    authorization_params = urllib.parse.urlencode({
+        "response_type": "code",
+        "client_id": X_CLIENT_ID,
+        "redirect_uri": X_OAUTH2_REDIRECT_URI,
+        "scope": X_OAUTH2_SCOPES,
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    })
+    return "https://x.com/i/oauth2/authorize?" + authorization_params
+
+
+def authorize_x_account():
+    if not X_CLIENT_ID:
+        raise RuntimeError(
+            "Set X_CLIENT_ID before running one-time X authorization."
+        )
+
+    verifier = pkce_verifier()
+    challenge = pkce_challenge(verifier)
+    state = secrets.token_urlsafe(32)
+    XOAuthCallbackHandler.callback_state = state
+    XOAuthCallbackHandler.callback_code = None
+    XOAuthCallbackHandler.callback_error = None
+
+    authorization_url = x_authorization_url(state, challenge)
+
+    try:
+        server = HTTPServer(("127.0.0.1", 8765), XOAuthCallbackHandler)
+    except OSError as error:
+        raise RuntimeError(
+            "Could not start the local OAuth callback listener: "
+            + str(error)
+        )
+
+    server.timeout = 300
+    print("Open this authorization URL:")
+    print(authorization_url)
+    print("Waiting for the callback at:")
+    print(X_OAUTH2_REDIRECT_URI)
+
+    try:
+        webbrowser.open_new_tab(authorization_url)
+    except Exception:
+        pass
+
+    try:
+        server.handle_request()
+    finally:
+        server.server_close()
+
+    if XOAuthCallbackHandler.callback_error:
+        raise RuntimeError(
+            "X authorization callback failed: "
+            + XOAuthCallbackHandler.callback_error
+        )
+    if not XOAuthCallbackHandler.callback_code:
+        raise RuntimeError("X authorization timed out without a callback.")
+
+    payload = oauth2_token_request({
+        "grant_type": "authorization_code",
+        "code": XOAuthCallbackHandler.callback_code,
+        "redirect_uri": X_OAUTH2_REDIRECT_URI,
+        "code_verifier": verifier,
+    })
+
+    refresh_token = payload.get("refresh_token")
+    if not refresh_token:
+        raise RuntimeError(
+            "X did not return a refresh token. Offline access was not granted."
+        )
+
+    print("X authorization completed.")
+    print("Store the returned refresh token in the GitHub Secret")
+    print("X_OAUTH2_REFRESH_TOKEN.")
+    print("Returned refresh token:")
+    print(refresh_token)
+    print("Store X_CLIENT_ID and X_CLIENT_SECRET as GitHub Secrets.")
+    print("Enable X only after the refresh secret is configured.")
+
+
+# ==========================================
 # PROFESSIONAL ENTERTAINMENT POSTS
 # ==========================================
 
@@ -1146,6 +1598,66 @@ def make_message(
         )
 
     return message
+
+
+def make_x_headline(title):
+    headline = clean_text(title)
+    headline = re.sub(
+        r"(?i)^(\[.*?\]|breaking:|just in:|exclusive:)\s*",
+        "",
+        headline,
+    )
+    headline = re.sub(
+        r"(?i)\s*(?:\||-|—)\s*(?:billboard|rolling stone|pitchfork|"
+        r"the guardian|bbc|google news).*$",
+        "",
+        headline,
+    )
+    headline = re.sub(
+        r"(?i)\bannounces\b", "has announced", headline
+    )
+    headline = re.sub(
+        r"(?i)\breleases\b", "shares", headline
+    )
+    headline = re.sub(
+        r"(?i)\bdrops\b", "unveils", headline
+    )
+    headline = re.sub(r"\s+", " ", headline).strip(" -")
+
+    if not headline:
+        headline = "Entertainment industry update"
+
+    headline = headline[0].upper() + headline[1:]
+    return truncate_text(headline, 120)
+
+
+def make_x_post(title, summary):
+    headline = make_x_headline(title)
+    article = clean_text(summary)
+    article = re.sub(r"https?://\S+", "", article)
+    article_sentences = re.split(r"(?<=[.!?])\s+", article)
+    article_sentences = [
+        sentence for sentence in article_sentences
+        if sentence
+        and not re.search(
+            r"(?i)\b(?:source:|reported by|via\b|read more|"
+            r"for more details|tap below|report from\b|according to\b)",
+            sentence,
+        )
+    ]
+    article = " ".join(article_sentences)
+    article = re.sub(r"\s+", " ", article).strip(" ,")
+
+    text = headline
+    if article:
+        text += "\n\n" + article
+
+    if len(text) > X_POST_MAX_LENGTH:
+        available = X_POST_MAX_LENGTH - len(headline) - 2
+        article = truncate_text(article, max(20, available))
+        text = headline + "\n\n" + article
+
+    return text
 
 
 def send_story(
@@ -1264,6 +1776,44 @@ def send_story(
             "Telegram publishing failed:",
             safe_error(error)
         )
+        return False
+
+
+def send_x_story(title, summary, photo, link, metrics=None):
+    if not x_publishing_enabled():
+        print("X publishing is paused: no API posting will be attempted.")
+        return False
+
+    if not x_credentials_configured():
+        print("X publishing skipped: X API credentials are missing.")
+        return False
+
+    if not photo:
+        print("X publishing skipped: no relevant story image was available.")
+        return False
+
+    try:
+        prepared = prepare_story_image(photo, link, metrics)
+        if not prepared:
+            print("X publishing skipped: the story image could not be processed.")
+            return False
+
+        image_data, detected_format = prepared
+        media_id = x_media_upload(image_data, detected_format)
+        text = make_x_post(title, summary)
+        x_create_post(text, media_id)
+
+        if metrics is not None:
+            metrics["x_success"] += 1
+            metrics["x_response_status"] = "ok"
+            metrics["images_attached"] += 1
+        print("Published to X:", title)
+        return True
+    except Exception as error:
+        if metrics is not None:
+            metrics["x_failed"] += 1
+            metrics["x_response_status"] = safe_error(error)
+        print("X publishing failed:", safe_error(error))
         return False
 
 
@@ -1409,6 +1959,14 @@ def merge_candidates(candidates):
     story["links"] = [
         candidate["link"] for candidate in candidates
     ]
+    story["publish_telegram"] = any(
+        candidate.get("publish_telegram", True)
+        for candidate in candidates
+    )
+    story["publish_x"] = any(
+        candidate.get("publish_x", True)
+        for candidate in candidates
+    )
     return story
 
 
@@ -1434,6 +1992,12 @@ def new_metrics():
         "telegram_success": 0,
         "telegram_failed": 0,
         "telegram_response_status": "not needed",
+        "x_success": 0,
+        "x_failed": 0,
+        "x_response_status": (
+            "paused" if not x_publishing_enabled()
+            else "not needed"
+        ),
         "images_attached": 0,
         "source_photographs": 0,
         "photographs_retrieved": 0,
@@ -1498,13 +2062,24 @@ def collect_entertainment(db, metrics=None):
                     metrics["irrelevant_rejected"] += 1
                     continue
 
-                if already_published(db, candidate["link"]):
+                publish_telegram = (
+                    bool(BOT_TOKEN)
+                    and not already_published(db, candidate["link"])
+                    and not event_exists(db, candidate["title"])
+                )
+                publish_x = (
+                    x_publishing_enabled()
+                    and x_credentials_configured()
+                    and not already_published_on_x(db, candidate["link"])
+                    and not x_event_exists(db, candidate["title"])
+                )
+
+                if not publish_telegram and not publish_x:
                     metrics["duplicates_skipped"] += 1
                     continue
 
-                if event_exists(db, candidate["title"]):
-                    metrics["duplicates_skipped"] += 1
-                    continue
+                candidate["publish_telegram"] = publish_telegram
+                candidate["publish_x"] = publish_x
 
                 candidates.append(candidate)
 
@@ -1520,24 +2095,43 @@ def collect_entertainment(db, metrics=None):
         story = merge_candidates(group)
         metrics["stories_approved"] += 1
 
-        success = send_story(
-            story["category"],
-            story["title"],
-            story["source"],
-            story["summary"],
-            story["link"],
-            story["photo"],
-            story["story_type"],
-            metrics
-        )
+        telegram_success = False
+        x_success = False
 
-        if success:
+        if story.get("publish_telegram", True):
+            telegram_success = send_story(
+                story["category"],
+                story["title"],
+                story["source"],
+                story["summary"],
+                story["link"],
+                story["photo"],
+                story["story_type"],
+                metrics
+            )
+
+        if story.get("publish_x", True):
+            x_success = send_x_story(
+                story["title"],
+                story["summary"],
+                story["photo"],
+                story["link"],
+                metrics
+            )
+
+        if telegram_success:
             for link in story["links"]:
                 remember_story(db, link)
 
             remember_event(
                 db, story["title"], story["link"]
             )
+
+        if x_success:
+            for link in story["links"]:
+                remember_x_story(db, link, story["title"])
+
+        if telegram_success or x_success:
             new_stories.append(story)
 
     metrics["new_stories_discovered"] = len(new_stories)
@@ -1593,6 +2187,10 @@ def print_report(metrics):
         "Telegram response status:",
         metrics["telegram_response_status"]
     )
+    print("X PUBLISHING")
+    print("X stories successfully published:", metrics["x_success"])
+    print("X failed publications:", metrics["x_failed"])
+    print("X response status:", metrics["x_response_status"])
     print("Images successfully attached:", metrics["images_attached"])
 
     print("IMAGE PROCESSING")
@@ -1631,12 +2229,18 @@ def print_report(metrics):
 def main():
     metrics = new_metrics()
 
-    if not BOT_TOKEN:
+    telegram_configured = bool(BOT_TOKEN)
+    x_configured = (
+        x_publishing_enabled()
+        and x_credentials_configured()
+    )
+
+    if not telegram_configured and not x_configured:
         metrics["run_failed"] = True
         metrics["run_completion"] = datetime.now(
             timezone.utc
         ).isoformat()
-        print("ERROR: Telegram bot token is missing.")
+        print("ERROR: No publishing credentials are configured.")
         print_report(metrics)
         return 1
 
@@ -1645,14 +2249,21 @@ def main():
     try:
         db = setup_database()
         print("ENTERTAINMENT PULSE scheduled run started.")
-        ensure_channel_title()
+        if telegram_configured:
+            ensure_channel_title()
         collect_entertainment(db, metrics)
 
-        if metrics["telegram_failed"]:
+        if telegram_configured and metrics["telegram_failed"]:
             metrics["run_failed"] = True
             print(
                 "ENTERTAINMENT PULSE: failing step: "
                 "Telegram text publication failed."
+            )
+        elif x_configured and metrics["x_failed"]:
+            metrics["run_failed"] = True
+            print(
+                "ENTERTAINMENT PULSE: failing step: "
+                "X publishing failed."
             )
         elif (
             metrics["source_count"]
@@ -1684,4 +2295,12 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] == "--x-authorize":
+        try:
+            authorize_x_account()
+            sys.exit(0)
+        except Exception as error:
+            print("X authorization failed:", safe_error(error))
+            sys.exit(1)
+
     sys.exit(main())
